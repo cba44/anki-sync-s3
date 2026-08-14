@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+# Fire malicious archives at the dashboard's upload and restore endpoints and
+# assert every one is refused.
+#
+# verify_archive() is the only thing standing between a crafted archive and
+# `tar -xzf` over live sync data, and it was rewritten from Python's tarfile
+# walk into shell scanning `tar -tvzf` output. This suite is what says that
+# rewrite still holds.
+#
+# Runs entirely against a throwaway container with its own empty volumes.
+# Needs: docker, curl. Nothing else on the host.
+#
+#   tests/rejection-suite.sh [--keep]
+set -uo pipefail
+
+# Git Bash rewrites arguments that look like Unix paths before handing them to
+# native binaries, so /tmp/fixtures reaches docker as C:/msys64/tmp/fixtures and
+# the fixtures land somewhere nothing else looks. No-op off Windows.
+export MSYS_NO_PATHCONV=1
+
+cd "$(dirname "$0")/.."
+
+IMAGE=anki-sync-enhanced:latest
+NAME=anki-rejection-test
+PORT=5099
+PASS=suitepass
+# no basic auth any more; the suite signs in and keeps a cookie
+BASE="http://localhost:${PORT}"
+KEEP=${1:-}
+
+TMP=$(mktemp -d)
+# Body sink for curl. Not /dev/null: MSYS_NO_PATHCONV=1 stops Git Bash mapping
+# that to NUL, and curl then fails with exit 23 whenever a response has a body.
+# docker and curl are native binaries on Windows and cannot read an MSYS path
+# like /tmp/tmp.XXXX — they resolve it against the current drive and fail, or
+# worse, half-succeed. cygpath -m yields C:/style/with/forward/slashes, which
+# bash, curl and docker all accept. No-op everywhere else.
+if command -v cygpath >/dev/null 2>&1; then TMP=$(cygpath -m "$TMP"); fi
+
+pass=0; fail=0
+
+cleanup() {
+  if [ "$KEEP" = "--keep" ]; then
+    echo "container '$NAME' and $TMP kept for inspection"
+  else
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    rm -rf "$TMP"
+  fi
+}
+trap cleanup EXIT
+
+ok()   { pass=$((pass+1)); printf '  PASS  %s\n' "$1"; }
+bad()  { fail=$((fail+1)); printf '  FAIL  %s\n       %s\n' "$1" "$2"; }
+
+echo "== building =="
+docker build -q -t "$IMAGE" . >/dev/null
+
+echo "== starting throwaway container on :$PORT =="
+mkdir -p "$TMP/fixtures"
+docker rm -f "$NAME" >/dev/null 2>&1 || true
+# No bind mounts on purpose. A host path has to be translated for the daemon
+# (an MSYS path like /tmp/tmp.XXXX silently mounts as something the host cannot
+# see), and a mount that half-works produces empty uploads that every rejection
+# assertion then "passes". docker cp needs no translation and behaves the same
+# on every platform.
+docker run -d --name "$NAME" \
+  -e SYNC_USER1=tester:testpass \
+  -e DASHBOARD_PASSWORD="$PASS" \
+  -e MAX_UPLOAD_MB=1 \
+  -e BACKUP_CRON="0 3 * * *" \
+  -p "${PORT}:5000" \
+  "$IMAGE" >/dev/null
+
+for _ in $(seq 30); do
+  curl -sf -o "$TMP/discard" "$BASE/healthz" && break
+  sleep 1
+done
+
+# The dashboard has a login page and a session cookie now, and every action
+# form carries a CSRF token tied to that session. So the suite signs in, keeps
+# the jar, and re-reads the token whenever it needs one.
+JAR="$TMP/jar"
+login() {
+  rm -f "$JAR"
+  curl -s -o "$TMP/discard" -c "$JAR" -d "password=${PASS}" -d "remember=1" "$BASE/login"
+  if ! curl -sf -b "$JAR" -o "$TMP/discard" "$BASE/api/stats"; then
+    echo "FATAL: could not sign in; every later assertion would be meaningless." >&2
+    exit 2
+  fi
+}
+csrf() {
+  curl -s -b "$JAR" "$BASE/" | grep -o 'name="csrf" value="[^"]*"' | head -1 | sed 's/.*value="//; s/"$//'
+}
+login
+echo "  signed in, CSRF token acquired"
+
+# A rejected restore must extract nothing at all, so plant something to notice.
+docker exec "$NAME" sh -c 'mkdir -p /data/marker && echo KEEP > /data/marker/keep.txt'
+
+echo "== building fixtures inside the container =="
+docker cp tests/make-fixtures.sh "$NAME:/tmp/make-fixtures.sh" >/dev/null
+docker exec "$NAME" sh /tmp/make-fixtures.sh /tmp/fixtures >/dev/null
+docker cp "$NAME:/tmp/fixtures/." "$TMP/fixtures/" >/dev/null
+
+# A fixture that did not make it to the host would upload as an empty body,
+# which the endpoint rejects — and every rejection assertion would pass while
+# testing nothing. Refuse to run rather than report a green suite.
+for f in absolute dotdot nested-dotdot symlink hardlink fifo uncompressed random gzip-not-tar valid; do
+  if [ ! -s "$TMP/fixtures/$f.tar.gz" ]; then
+    echo "FATAL: fixture $f.tar.gz is missing or empty; the suite would report false passes." >&2
+    exit 2
+  fi
+done
+echo "  $(ls -1 "$TMP/fixtures" | wc -l) fixtures, all non-empty"
+
+marker_intact() {
+  [ "$(docker exec "$NAME" cat /data/marker/keep.txt 2>/dev/null)" = "KEEP" ]
+}
+
+# Actions redirect and carry their result in a one-shot flash cookie, so the
+# outcome is read from the page that follows rather than from a JSON body.
+# post_action <path> <curl args...> — echoes the flash text.
+post_action() {
+  local path="$1"; shift
+  curl -s -b "$JAR" -c "$JAR" -o "$TMP/discard" "$BASE$path" "$@"
+  curl -s -b "$JAR" -c "$JAR" "$BASE/" |
+    grep -o '<div class="flash [^"]*">[^<]*' | head -1 | sed 's/.*">//'
+}
+
+# upload_fixture <file-on-host> <name-to-send>
+upload_fixture() {
+  post_action /actions/upload \
+    -F "csrf=$(csrf)" -F "archive=@$1;filename=$2"
+}
+
+# reject_upload <fixture> <label>
+reject_upload() {
+  local msg
+  msg=$(upload_fixture "$TMP/fixtures/$1" "up-$1")
+  case "$msg" in
+    Rejected*|Upload*|"No file received."*) ok "upload rejects $2" ;;
+    Uploaded*) bad "upload rejects $2" "accepted it: $msg" ;;
+    *) bad "upload rejects $2" "unexpected result: ${msg:-<no message>}" ;;
+  esac
+  if docker exec "$NAME" test -e "/backups/up-$1"; then
+    bad "upload leaves nothing behind for $2" "up-$1 was stored"
+  fi
+  # A .part left behind would mean a rejected upload still consumed the volume.
+  if docker exec "$NAME" sh -c 'ls /backups/.upload-* >/dev/null 2>&1'; then
+    bad "upload leaves no .part for $2" "a partial file remains"
+  fi
+}
+
+# reject_restore <fixture> <label> — placed straight into the backups directory,
+# the way an archive dropped in by hand arrives, bypassing upload entirely.
+reject_restore() {
+  local msg
+  docker cp "$TMP/fixtures/$1" "$NAME:/backups/res-$1" >/dev/null
+  msg=$(post_action /actions/restore -d "csrf=$(csrf)" -d "name=res-$1")
+  case "$msg" in
+    "Refused to restore"*) ok "restore refuses $2" ;;
+    Restored*) bad "restore refuses $2" "accepted it: $msg" ;;
+    *) bad "restore refuses $2" "unexpected result: ${msg:-<no message>}" ;;
+  esac
+  if ! marker_intact; then
+    bad "restore extracted nothing for $2" "marker file was clobbered"
+    docker exec "$NAME" sh -c 'mkdir -p /data/marker && echo KEEP > /data/marker/keep.txt'
+  fi
+  docker exec "$NAME" rm -f "/backups/res-$1"
+}
+
+echo "== malicious archives =="
+for spec in \
+  "absolute.tar.gz|absolute member path" \
+  "dotdot.tar.gz|../ escape" \
+  "nested-dotdot.tar.gz|nested a/../../ escape" \
+  "symlink.tar.gz|symlink escaping the tree" \
+  "hardlink.tar.gz|hardlink escaping the tree" \
+  "fifo.tar.gz|fifo member" \
+  "uncompressed.tar.gz|uncompressed tar named .tar.gz" \
+  "random.tar.gz|random bytes" \
+  "gzip-not-tar.tar.gz|gzip that is not a tar"
+do
+  f=${spec%%|*}; label=${spec#*|}
+  reject_upload "$f" "$label"
+  reject_restore "$f" "$label"
+done
+
+echo "== transport-level rejections =="
+# A filename carrying a path must never place a file outside BACKUP_DIR. Go's
+# mime/multipart already applies filepath.Base before the handler sees the name,
+# so this asserts the property that matters — nothing escaped — rather than a
+# particular error message, which that stripping makes unreachable.
+msg=$(upload_fixture "$TMP/fixtures/valid.tar.gz" "../escape.tar.gz")
+if docker exec "$NAME" sh -c 'test -e /escape.tar.gz -o -e /data/escape.tar.gz'; then
+  bad "traversal in the filename escapes nothing" "a file landed outside /backups"
+elif docker exec "$NAME" test -e /backups/escape.tar.gz; then
+  ok "traversal in the filename escapes nothing (stored as a plain basename)"
+else
+  case "$msg" in "Upload must be"*) ok "traversal in the filename is refused" ;;
+    *) bad "traversal in the filename" "${msg:-<no message>}" ;; esac
+fi
+
+head -c 2000000 /dev/urandom | gzip > "$TMP/big.tar.gz"
+msg=$(upload_fixture "$TMP/big.tar.gz" "big.tar.gz")
+case "$msg" in "Upload too large"*) ok "body over MAX_UPLOAD_MB" ;;
+  *) bad "body over MAX_UPLOAD_MB" "${msg:-<no message>}" ;; esac
+
+# No session: the browser is sent to the login page rather than acting.
+code=$(curl -s -o "$TMP/discard" -w '%{http_code}' -X POST "$BASE/actions/upload")
+[ "$code" = "303" ] && ok "action without a session redirects to login" \
+  || bad "action without a session redirects to login" "got $code"
+
+# A session but no CSRF token: refused outright.
+code=$(curl -s -b "$JAR" -o "$TMP/discard" -w '%{http_code}' -X POST "$BASE/actions/backup")
+[ "$code" = "403" ] && ok "action without a CSRF token" \
+  || bad "action without a CSRF token" "got $code"
+
+code=$(curl -s -b "$JAR" -o "$TMP/discard" -w '%{http_code}' -d "csrf=wrong" "$BASE/actions/backup")
+[ "$code" = "403" ] && ok "action with a forged CSRF token" \
+  || bad "action with a forged CSRF token" "got $code"
+
+echo "== the control: a valid archive must still work =="
+msg=$(upload_fixture "$TMP/fixtures/valid.tar.gz" "good.tar.gz")
+case "$msg" in Uploaded*) ok "valid archive accepted" ;;
+  *) bad "valid archive accepted" "${msg:-<no message>}" ;; esac
+
+msg=$(upload_fixture "$TMP/fixtures/valid.tar.gz" "good.tar.gz")
+case "$msg" in *"already exists"*) ok "duplicate name refused" ;;
+  *) bad "duplicate name refused" "${msg:-<no message>}" ;; esac
+
+code=$(curl -s -b "$JAR" -o "$TMP/discard" -w '%{http_code}' "$BASE/download?name=good.tar.gz")
+[ "$code" = "200" ] && ok "uploaded archive downloads" || bad "uploaded archive downloads" "got $code"
+
+msg=$(post_action /actions/restore -d "csrf=$(csrf)" -d "name=good.tar.gz")
+case "$msg" in Restored*) ok "valid archive restores" ;;
+  *) bad "valid archive restores" "${msg:-<no message>}" ;; esac
+
+if [ "$(docker exec "$NAME" cat /data/alice/collection.anki2 2>/dev/null)" = "collection" ]; then
+  ok "restored contents are on disk"
+else
+  bad "restored contents are on disk" "collection.anki2 missing or wrong"
+fi
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

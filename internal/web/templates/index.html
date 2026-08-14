@@ -1,0 +1,159 @@
+{{template "head" .}}
+{{with .Data}}
+<div class="eyebrow">Server</div>
+<div class="grid two">
+  <div class="card">
+    <div class="status">
+      <span class="dot {{if .Up}}up{{else}}down{{end}}" id="status-dot"></span>
+      <span class="label" id="status-label">Sync server {{if .Up}}running{{else}}unreachable{{end}}</span>
+      <!-- Filled in by the poller; stays empty without JavaScript, where the
+           page is a plain snapshot and a countdown would be a lie. -->
+      <span class="muted refresh-in" id="refresh-in"></span>
+    </div>
+    <p class="kv" style="margin:12px 0 0;">
+      bind &nbsp; {{.Host}}:{{.Port}}<br>
+      base &nbsp; {{.Base}}<br>
+      anki &nbsp; {{.Version}}<br>
+      uptime &nbsp; <span id="stat-uptime">{{.Uptime}}</span><br>
+      total &nbsp; <span id="stat-size">{{.TotalSize}}</span>
+    </p>
+  </div>
+  <div class="card">
+    <div class="kv" style="margin-bottom:8px;">Backup policy</div>
+    <p class="kv" style="margin:0;">
+      schedule &nbsp; {{.Policy.Cron}}<br>
+      keep &nbsp; {{.Policy.KeepDays}} days, min {{.Policy.MinKeep}} archives<br>
+      s3 &nbsp; {{if .Policy.S3}}{{.Policy.S3}}{{else}}disabled{{end}}<br>
+      archives &nbsp; <span id="stat-backups">{{len .Backups}}</span>
+    </p>
+  </div>
+</div>
+
+<div class="eyebrow">Storage</div>
+<div class="card">
+  <div class="bar">
+    {{range .Storage.Parts}}
+      <span class="seg-{{.Label | lower}}" style="width: {{printf "%.1f" .Percent}}%"
+            title="{{.Label}}: {{.Size}}"></span>
+    {{end}}
+  </div>
+  <div class="legend">
+    {{range .Storage.Parts}}
+    <div class="item">
+      <span class="swatch seg-{{.Label | lower}}"></span>
+      <span>{{.Label}}</span>
+      <span class="amount">{{.Size}}</span>
+    </div>
+    {{end}}
+    <div class="item">
+      <span class="swatch" style="background:var(--ink-soft)"></span>
+      <span>Total</span>
+      <span class="amount">{{.Storage.Total}}</span>
+    </div>
+  </div>
+</div>
+
+<div class="eyebrow">Users &amp; collections</div>
+<div class="card">
+  {{if .Details}}
+    {{range .Details}}
+    <details class="user">
+      <summary>
+        <span class="name">{{.Name}}</span>
+        <span class="meta">{{.Total}} &nbsp;·&nbsp;
+          {{if .LastSync}}synced {{.LastSync}}{{else}}never synced{{end}}</span>
+      </summary>
+      <div class="inner">
+        {{if .Entries}}
+        <table>
+          <thead><tr><th>File</th><th>Contents</th><th>Modified</th><th class="num">Size</th></tr></thead>
+          <tbody>
+            {{range .Entries}}
+            <tr>
+              <td class="kv">{{.Name}}</td>
+              <td class="muted">{{.Detail}}</td>
+              <td class="kv">{{.Modified}}</td>
+              <td class="num">{{.Size}}</td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+        {{else}}
+          <p class="muted">Directory is empty.</p>
+        {{end}}
+      </div>
+    </details>
+    {{end}}
+  {{else}}
+    <p class="muted">No collections synced yet. Configured users:
+      {{if .Users}}{{range $i, $u := .Users}}{{if $i}}, {{end}}{{$u}}{{end}}{{else}}none{{end}}.</p>
+  {{end}}
+</div>
+
+<div class="eyebrow">Backups</div>
+<div class="card">
+  {{if .ActionsEnabled}}
+  <div class="inline" style="justify-content:space-between;width:100%;margin-bottom:14px;">
+    <form method="post" action="/actions/backup">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <button class="btn create" type="submit">Create backup</button>
+    </form>
+    {{if .Backups}}
+    <form method="post" action="/actions/restore"
+          onsubmit="return confirm('Restore will overwrite current sync data. A pre-restore snapshot is saved automatically. Continue?');">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <span class="inline">
+        <select name="name">
+          {{range .Backups}}<option value="{{.Name}}">{{.Name}}</option>{{end}}
+        </select>
+        <button class="btn neutral small" type="submit">Restore</button>
+      </span>
+    </form>
+    {{end}}
+  </div>
+
+  <form method="post" action="/actions/upload" enctype="multipart/form-data" style="margin-bottom:14px;">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <span class="inline">
+      <input type="file" name="archive" accept=".gz,.tar.gz,application/gzip" required>
+      <button class="btn neutral small" type="submit">Upload archive</button>
+      <span class="muted">.tar.gz, max {{.MaxUploadMB}} MB</span>
+    </span>
+  </form>
+  {{else}}
+    <p class="muted">Actions are disabled because no dashboard password is set.</p>
+  {{end}}
+
+  {{if .Backups}}
+  <table>
+    <thead><tr><th>Archive</th><th>Kind</th><th>Created</th><th class="num">Size</th><th></th></tr></thead>
+    <tbody>
+      {{range .Backups}}
+      <tr>
+        <td class="kv">{{.Name}}</td>
+        <td><span class="tag {{if eq .Kind "pre-restore"}}safety{{end}}">{{.Kind}}</span></td>
+        <td class="kv">{{.Mtime}}</td>
+        <td class="num">{{.Size}}</td>
+        <td class="num">
+          <span class="inline" style="justify-content:flex-end;">
+            <a class="btn small" href="/download?name={{.Name}}">↓ Download</a>
+            {{if $.Data.ActionsEnabled}}
+            <form method="post" action="/actions/delete"
+                  onsubmit="return confirm('Delete {{.Name}}? This cannot be undone.');">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="name" value="{{.Name}}">
+              <button class="btn delete small" type="submit">✕ Delete</button>
+            </form>
+            {{end}}
+          </span>
+        </td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{else}}
+    <p class="muted">No backups yet. Wait for the schedule.</p>
+  {{end}}
+</div>
+{{end}}
+{{template "foot" .}}

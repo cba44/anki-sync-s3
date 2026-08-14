@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · console</title>
+<link rel="stylesheet" href="/static/style.css">
+<script>
+  (function () {
+    if (localStorage.getItem('theme') === 'light')
+      document.documentElement.setAttribute('data-theme', 'light');
+  })();
+</script>
+</head>
+<body>
+<div class="login-wrap">
+  <form class="card login-card" method="post" action="/login">
+    <div class="brand" style="justify-content:center;margin-bottom:20px;">
+      <span class="mark">SRS</span>
+      <h1>Anki <span class="sub">Sync Console</span></h1>
+    </div>
+
+    {{if .Error}}<div class="flash error">{{.Error}}</div>{{end}}
+
+    <input type="hidden" name="next" value="{{.Next}}">
+    <label class="kv" for="password">Password</label>
+    <input type="password" id="password" name="password" autofocus required
+           autocomplete="current-password" style="width:100%;margin:6px 0 14px;">
+
+    <label class="inline muted" style="margin-bottom:16px;">
+      <input type="checkbox" name="remember" value="1" checked>
+      Remember me for 30 days
+    </label>
+
+    <button class="btn" type="submit" style="width:100%;">Sign in</button>
+  </form>
+</div>
+</body>
+</html>

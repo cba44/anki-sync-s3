@@ -1,0 +1,20 @@
+# Deployment: runs the already-built image, no build context needed.
+#   docker compose up -d
+# Build it first with docker-compose.dev.yml (or pull it from your registry).
+services:
+  anki-sync:
+    image: anki-sync-enhanced:latest
+    container_name: anki-sync
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8080:8080"   # Anki sync endpoint (point clients here)
+      - "5000:5000"   # Dashboard
+    volumes:
+      - ./data:/data
+      - ./backups:/backups
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/dashboard", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

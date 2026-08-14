@@ -1,0 +1,14 @@
+{{template "head" .}}
+<div class="eyebrow">Backup log · last 200 lines</div>
+<div class="card">
+  <div class="inline" style="margin-bottom:12px;">
+    <input id="filter" type="search" placeholder="filter lines…" style="width:220px;">
+    <span class="muted" id="count"></span>
+  </div>
+  <pre class="log" id="log">{{.Log}}</pre>
+</div>
+<p class="muted" style="margin-top:12px;">
+  Sync server output goes to the container log — view with
+  <span class="kv">docker logs -f &lt;container&gt;</span>.
+</p>
+{{template "foot" .}}

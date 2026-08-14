@@ -1,0 +1,56 @@
+{{template "head" .}}
+{{with .Data}}
+<div class="eyebrow">Container</div>
+<div class="card">
+  <table>
+    <tbody>
+      <tr><td>Container ID</td><td class="kv">{{.Container.ID}}</td></tr>
+      <tr><td>Image OS</td><td class="kv">{{.Container.OS}}</td></tr>
+      <tr><td>Host kernel</td><td class="kv">{{.Container.Kernel}}</td></tr>
+      <tr><td>Anki version</td><td class="kv">{{.Container.Anki}}</td></tr>
+      <tr><td>Uptime</td><td class="kv">{{.Container.Uptime}}</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="eyebrow">Resources</div>
+<div class="grid two">
+  <div class="card">
+    <div class="kv" style="margin-bottom:10px;">Disk (volume holding sync data)</div>
+    {{with .System.Disk}}
+      <div class="meter"><span style="width: {{printf "%.1f" .Percent}}%"></span></div>
+      <p class="kv" style="margin:8px 0 0;">
+        {{.Used}} of {{.Total}} used · {{printf "%.1f" .Percent}}%
+      </p>
+    {{else}}
+      <p class="muted">Unavailable.</p>
+    {{end}}
+  </div>
+  <div class="card">
+    <div class="kv" style="margin-bottom:10px;">Memory</div>
+    {{with .System.Memory}}
+      <div class="meter"><span style="width: {{printf "%.1f" .Percent}}%"></span></div>
+      <p class="kv" style="margin:8px 0 0;">
+        {{.Used}} of {{.Total}} used · {{printf "%.1f" .Percent}}%
+      </p>
+    {{else}}
+      <p class="muted">Unavailable.</p>
+    {{end}}
+  </div>
+</div>
+
+<div class="eyebrow">Load average</div>
+<div class="card">
+  {{if .System.Load}}
+    <p class="kv" style="margin:0;">
+      1m &nbsp; {{index .System.Load 0}} &nbsp;·&nbsp;
+      5m &nbsp; {{index .System.Load 1}} &nbsp;·&nbsp;
+      15m &nbsp; {{index .System.Load 2}}
+    </p>
+    <p class="muted" style="margin:8px 0 0;">Reported by the host kernel, not this container alone.</p>
+  {{else}}
+    <p class="muted">Unavailable.</p>
+  {{end}}
+</div>
+{{end}}
+{{template "foot" .}}
