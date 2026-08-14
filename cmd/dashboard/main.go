@@ -86,6 +86,15 @@ func main() {
 	} else if cfg.SecretIsEphemeral {
 		log.Printf("DASHBOARD_SECRET is unset: sessions are signed with a random key, so a restart signs everyone out")
 	}
+	if cfg.OIDCEnable {
+		log.Printf("OIDC enabled: sign-in goes to %s, callback %s (discovery happens at the first login, not now)",
+			cfg.OIDCIssuer, cfg.OIDCRedirectURL)
+		if cfg.Password != "" {
+			// Silently ignoring it would leave someone believing a password
+			// still gets them in when the provider is down. It does not.
+			log.Printf("WARNING: DASHBOARD_PASSWORD is set but ignored — enabling OIDC disables password sign-in entirely. To get back in without the provider, set OIDC_ENABLE=false and recreate the container")
+		}
+	}
 
 	// A malformed BACKUP_CRON costs the schedule, not the service: refusing to
 	// serve the sync server over a bad string in .env would be the worse

@@ -34,12 +34,16 @@ echo "Starting Anki sync server on ${SYNC_HOST}:${SYNC_PORT} (base=${SYNC_BASE})
 anki-sync-server &
 SYNC_PID=$!
 
+# term <exit-code>. Asked to stop, that is 0; a child dying on its own is a
+# failure, and the container has to say so — a dashboard that refused to start
+# over a contradiction in .env would otherwise look like a clean exit to
+# `docker compose up` and to anything watching exit codes.
 term() {
   kill -TERM "$SYNC_PID" "$DASH_PID" 2>/dev/null || true
   wait "$SYNC_PID" "$DASH_PID" 2>/dev/null || true
-  exit 0
+  exit "${1:-0}"
 }
-trap term TERM INT
+trap 'term 0' TERM INT
 
 # If either dies, bring the container down. busybox ash has no `wait -n`, so
 # poll instead — 5s is far below any restart backoff that would care.
@@ -48,4 +52,4 @@ while :; do
   kill -0 "$DASH_PID" 2>/dev/null || { echo "dashboard exited" >&2; break; }
   sleep 5
 done
-term
+term 1

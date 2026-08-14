@@ -41,9 +41,9 @@ pass=0; fail=0
 
 cleanup() {
   if [ "$KEEP" = "--keep" ]; then
-    echo "container '$NAME' and $TMP kept for inspection"
+    echo "containers '$NAME', 'anki-rejection-test-alt' and $TMP kept for inspection"
   else
-    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    docker rm -f "$NAME" anki-rejection-test-alt >/dev/null 2>&1 || true
     rm -rf "$TMP"
   fi
 }
@@ -241,6 +241,93 @@ if [ "$(docker exec "$NAME" cat /data/alice/collection.anki2 2>/dev/null)" = "co
 else
   bad "restored contents are on disk" "collection.anki2 missing or wrong"
 fi
+
+echo "== sign-in modes =="
+# These need their own containers: the mode is fixed by the environment, and the
+# environment is fixed when a container is created.
+ALT=anki-rejection-test-alt
+ALT_PORT=5098
+ALT_BASE="http://localhost:${ALT_PORT}"
+
+alt_stop() { docker rm -f "$ALT" >/dev/null 2>&1 || true; }
+# alt_start <env args...> — boots a second throwaway container and waits for it.
+alt_start() {
+  alt_stop
+  docker run -d --name "$ALT" -p "${ALT_PORT}:5000" "$@" "$IMAGE" >/dev/null
+  for _ in $(seq 30); do
+    curl -sf -o "$TMP/discard" "$ALT_BASE/healthz" && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# A half-filled OIDC block is a contradiction inside .env, so the binary must
+# refuse to start and name everything that is missing — not boot into a
+# dashboard nobody can sign in to.
+# Foreground, so the exit code is this container's own. It takes a few seconds:
+# the entrypoint notices the dashboard is gone on its next poll.
+out=$(docker run --rm -e SYNC_USER1=tester:testpass \
+  -e OIDC_ENABLE=true -e OIDC_ISSUER=https://auth.example "$IMAGE" 2>&1)
+rc=$?
+if [ "$rc" -eq 0 ]; then
+  bad "incomplete OIDC config refuses to start" "the container started anyway"
+elif echo "$out" | grep -q "OIDC_CLIENT_ID" && echo "$out" | grep -q "OIDC_REDIRECT_URL"; then
+  ok "incomplete OIDC config refuses to start, naming what is missing"
+else
+  bad "incomplete OIDC config refuses to start" "exit $rc but the message named nothing: $out"
+fi
+
+# The issuer here does not exist and is never contacted at boot: start order
+# must not matter, so a provider that is down or slow cannot keep the sync
+# server from coming up.
+if alt_start -e SYNC_USER1=tester:testpass \
+    -e OIDC_ENABLE=true \
+    -e OIDC_ISSUER=http://127.0.0.1:1 \
+    -e OIDC_CLIENT_ID=anki \
+    -e OIDC_CLIENT_SECRET=shh \
+    -e OIDC_REDIRECT_URL="${ALT_BASE}/auth/oidc/callback"; then
+  ok "OIDC container boots without contacting the provider"
+
+  body=$(curl -s "$ALT_BASE/login")
+  case "$body" in
+    *'/auth/oidc/start'*) ok "login page offers the SSO button" ;;
+    *) bad "login page offers the SSO button" "no link to /auth/oidc/start" ;;
+  esac
+  case "$body" in
+    *'name="password"'*) bad "login page hides the password field" "the field is still there" ;;
+    *) ok "login page hides the password field" ;;
+  esac
+
+  # Hidden is not enough: posted by hand, it must be refused.
+  code=$(curl -s -o "$TMP/discard" -w '%{http_code}' -d "password=anything" "$ALT_BASE/login")
+  [ "$code" = "403" ] && ok "password sign-in is refused with OIDC enabled" \
+    || bad "password sign-in is refused with OIDC enabled" "got $code"
+
+  # An unreachable provider leaves no way in — and must not fall open either.
+  code=$(curl -s -o "$TMP/discard" -w '%{http_code}' "$ALT_BASE/")
+  [ "$code" = "303" ] && ok "views stay gated when the provider is unreachable" \
+    || bad "views stay gated when the provider is unreachable" "got $code"
+
+  code=$(curl -s -o "$TMP/discard" -w '%{http_code}' "$ALT_BASE/auth/oidc/start")
+  [ "$code" = "401" ] && ok "sign-in with an unreachable provider fails with an explanation" \
+    || bad "sign-in with an unreachable provider fails with an explanation" "got $code"
+else
+  bad "OIDC container boots without contacting the provider" "it never became healthy"
+fi
+
+# Neither a password nor a provider: the documented open-but-inert mode.
+if alt_start -e SYNC_USER1=tester:testpass; then
+  code=$(curl -s -o "$TMP/discard" -w '%{http_code}' "$ALT_BASE/")
+  [ "$code" = "200" ] && ok "with no auth configured the views are open" \
+    || bad "with no auth configured the views are open" "got $code"
+
+  code=$(curl -s -o "$TMP/discard" -w '%{http_code}' -X POST "$ALT_BASE/actions/backup")
+  [ "$code" = "403" ] && ok "with no auth configured the actions refuse" \
+    || bad "with no auth configured the actions refuse" "got $code"
+else
+  bad "container boots with no auth configured" "it never became healthy"
+fi
+alt_stop
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

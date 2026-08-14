@@ -3,7 +3,6 @@ package web
 import (
 	"crypto/hmac"
 	"net/http"
-	"strings"
 )
 
 // The session cookie is SameSite=Lax, which already stops a cross-site form
@@ -16,23 +15,11 @@ import (
 // long as the session that produced it.
 
 func (s *Server) csrfToken(r *http.Request) string {
-	nonce := s.sessionNonce(r)
-	if nonce == "" {
+	nonce, _, ok := s.session(r)
+	if !ok {
 		return ""
 	}
 	return sign(s.cfg.Secret, "csrf:"+nonce)
-}
-
-func (s *Server) sessionNonce(r *http.Request) string {
-	c, err := r.Cookie(cookieName)
-	if err != nil {
-		return ""
-	}
-	parts := strings.Split(c.Value, ":")
-	if len(parts) != 4 {
-		return ""
-	}
-	return parts[2]
 }
 
 func (s *Server) checkCSRF(r *http.Request) bool {

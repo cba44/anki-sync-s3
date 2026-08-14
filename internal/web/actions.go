@@ -46,9 +46,9 @@ func (s *Server) beginAction(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	if !s.cfg.AuthEnabled() {
-		// Without a password the dashboard answers anyone who can reach the
+		// With nothing configured the dashboard answers anyone who can reach the
 		// port, and restore and delete are not things to hand to a stranger.
-		http.Error(w, "Actions are disabled because no password is set.", http.StatusForbidden)
+		http.Error(w, "Actions are disabled because no password is set and no identity provider is configured.", http.StatusForbidden)
 		return false
 	}
 	if !s.checkCSRF(r) {
@@ -65,10 +65,14 @@ func (s *Server) done(w http.ResponseWriter, r *http.Request, kind, format strin
 }
 
 // audit records who changed what, in the log the dashboard already shows.
-// There is one account, so this says what happened and when rather than naming
-// a user; OIDC will supply a subject worth recording later.
-func (s *Server) audit(format string, args ...any) {
-	line := fmt.Sprintf("[%s] %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, args...))
+// An OIDC session names the person; the password login has no user to name, so
+// its lines stay exactly as they were.
+func (s *Server) audit(r *http.Request, format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	if _, subject, ok := s.session(r); ok && subject != "" {
+		msg += " by " + subject
+	}
+	line := fmt.Sprintf("[%s] %s\n", time.Now().Format(time.RFC3339), msg)
 	f, err := os.OpenFile(s.cfg.BackupLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		log.Print(strings.TrimSpace(line))
@@ -86,7 +90,7 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 	// one cannot drift apart. The runner serialises them.
 	name, err := s.runner.RunOnce("manual")
 	if err != nil {
-		s.audit("manual backup FAILED: %v", err)
+		s.audit(r, "manual backup FAILED: %v", err)
 		s.done(w, r, "error", "Backup failed: %v", err)
 		return
 	}
@@ -111,10 +115,10 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	// Restore re-verifies the archive itself before touching anything, then
 	// stages the extraction: a truncated archive fails with the live collection
 	// still in place.
-	s.audit("restore %s", name)
+	s.audit(r, "restore %s", name)
 	snapshot, err := backup.Restore(s.backupCfg(), name)
 	if err != nil {
-		s.audit("restore FAILED %s: %v", name, err)
+		s.audit(r, "restore FAILED %s: %v", name, err)
 		if snapshot != "" {
 			s.done(w, r, "error", "Refused to restore %s: %v (snapshot %s kept)", name, err, snapshot)
 			return
@@ -145,7 +149,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		s.done(w, r, "error", "Delete failed: %v", err)
 		return
 	}
-	s.audit("delete %s", name)
+	s.audit(r, "delete %s", name)
 	s.done(w, r, "ok", "Deleted %s.", name)
 }
 
@@ -230,7 +234,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.verifyFile(tmpName); err != nil {
-		s.audit("upload REJECTED %s: %v", name, err)
+		s.audit(r, "upload REJECTED %s: %v", name, err)
 		s.done(w, r, "error", "Rejected %s: %v", name, err)
 		return
 	}
@@ -243,7 +247,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		s.done(w, r, "error", "Could not store %s: %v", name, err)
 		return
 	}
-	s.audit("upload %s", name)
+	s.audit(r, "upload %s", name)
 	s.done(w, r, "ok", "Uploaded %s.", name)
 }
 
@@ -281,4 +285,3 @@ func (s *Server) verifyFile(path string) error {
 	defer f.Close()
 	return archive.Verify(f)
 }
-

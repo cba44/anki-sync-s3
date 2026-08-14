@@ -23,6 +23,14 @@
     {{if .Error}}<div class="flash error">{{.Error}}</div>{{end}}
 
     <input type="hidden" name="next" value="{{.Next}}">
+
+    {{if .OIDC}}
+    <p class="muted" style="text-align:center;margin-bottom:16px;">
+      This dashboard signs in through your identity provider.
+    </p>
+    <a class="btn" href="/auth/oidc/start?next={{.Next}}"
+       style="width:100%;display:block;text-align:center;box-sizing:border-box;">{{.OIDCLabel}}</a>
+    {{else}}
     <label class="kv" for="password">Password</label>
     <input type="password" id="password" name="password" autofocus required
            autocomplete="current-password" style="width:100%;margin:6px 0 14px;">
@@ -33,6 +41,7 @@
     </label>
 
     <button class="btn" type="submit" style="width:100%;">Sign in</button>
+    {{end}}
   </form>
 </div>
 </body>

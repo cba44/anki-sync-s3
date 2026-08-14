@@ -54,6 +54,7 @@ All via `.env` (see `.env.example` for the full list).
 | `SYNC_PORT` / `SYNC_HOST` / `SYNC_BASE` | sync server bind + data dir | `8080` / `0.0.0.0` / `/data` |
 | `MAX_SYNC_PAYLOAD_MEGS` | per-request payload cap | `100` |
 | `DASHBOARD_PASSWORD` | login password; also enables the actions | — |
+| `OIDC_ENABLE` (+ `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URL`) | sign in through an identity provider instead | disabled |
 | `DASHBOARD_SECRET` | signs session cookies | random per boot |
 | `DASHBOARD_PORT` | dashboard port | `5000` |
 | `MAX_UPLOAD_MB` | size cap for dashboard archive uploads | `100` |
@@ -70,14 +71,69 @@ The dashboard has its own login page and a signed session cookie. It asks for a
 password only: there is one account, so a username field would ask you to
 remember something with exactly one possible value.
 
-| `DASHBOARD_PASSWORD` | Views | Actions |
-|---|---|---|
-| set | need a session | work |
-| unset | **open to anyone** | refuse with 403 |
+Auth is integrated, never in front of the app: there is no trusted-header or
+proxy mode, so the dashboard's own login is not suppressed by putting Cloudflare
+Access or similar ahead of it. What is configured determines the behaviour.
 
-The unset state exists so an unconfigured container still shows status rather
-than failing to boot — but it serves the dashboard to anyone who can reach the
-port, which is why the actions refuse. Set a password.
+| `DASHBOARD_PASSWORD` | `OIDC_ENABLE` | Login offers | Views | Actions |
+|---|---|---|---|---|
+| unset | false | nothing | **open to anyone** | refuse with 403 |
+| set | false | password | need a session | work |
+| set | true | **SSO only** — the password is refused | need a session | work |
+| unset | true | SSO only | need a session | work |
+
+The first row exists so an unconfigured container still shows status rather than
+failing to boot — but it serves the dashboard to anyone who can reach the port,
+which is why the actions refuse. Set a password.
+
+### Single sign-on
+
+The dashboard speaks OIDC itself — Authorization Code with PKCE, the ID token
+verified against the provider's JWKS — and issues the same session cookie the
+password login issues. It discovers everything from
+`<OIDC_ISSUER>/.well-known/openid-configuration`, so it works with tinyauth,
+Authelia, Authentik, Keycloak or Google, and hard-codes nothing about any of
+them. **Not GitHub**: that is plain OAuth2, with no discovery and no ID token.
+
+| Variable | Purpose |
+|---|---|
+| `OIDC_ENABLE` | `true` turns SSO on and password sign-in off |
+| `OIDC_ISSUER` | e.g. `https://auth.example.com` |
+| `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | from the provider |
+| `OIDC_REDIRECT_URL` | must match the provider's registration exactly, e.g. `https://anki.example.com/auth/oidc/callback` |
+| `OIDC_SCOPES` | default `openid profile email` |
+| `OIDC_BUTTON_LABEL` | default `Sign in with SSO` |
+
+Two things worth knowing before enabling it:
+
+- **Enabling OIDC disables the password entirely** — not hidden, refused. A
+  `DASHBOARD_PASSWORD` left in `.env` becomes dead config and is warned about at
+  startup, because a forgotten password must not be a second way in.
+- **There is no allowlist.** Anyone the issuer vouches for is admitted. That is
+  right for a self-hosted provider holding only your accounts, and wrong for a
+  public one, where everyone with an account there could sign in.
+
+The redirect URL is never guessed: behind a reverse proxy the app cannot know
+its own public URL, and a wrong guess surfaces at the provider as a redirect
+mismatch that is miserable to debug from this side.
+
+Missing configuration and an unreachable provider are treated differently on
+purpose. `OIDC_ENABLE=true` with any of the issuer, client ID, secret or
+redirect URL missing is a contradiction inside `.env`, so **the container
+refuses to start** and names what is missing. A provider that is simply down is
+someone else's problem and transient, so it **never blocks startup**: discovery
+happens at the first sign-in attempt, and container start order does not matter.
+
+**Locked out?** An issuer that is present but wrong passes the startup check and
+fails at the first sign-in, leaving no way in — there is no fallback, by design.
+Recovery is `OIDC_ENABLE=false` and `docker compose up -d --force-recreate`.
+Syncing runs throughout; this only ever gates the dashboard, and `/healthz`
+keeps answering.
+
+Actions taken through an SSO session are named in the backup log — `restore
+anki-backup-20260814-030000.tar.gz by alice (f81d4fae-…)`, the readable claim
+with the provider's permanent subject beside it. Password sessions have no user,
+so their lines are unchanged.
 
 Sessions last 30 days when "Remember me" is ticked, and end with the browser
 otherwise. They are signed with `DASHBOARD_SECRET`; leave it unset and a fresh
@@ -105,10 +161,11 @@ it, which is why it carries no credential.
 
 ## Backups
 
-- **Scheduled:** cron runs `scripts/backup.sh` on `BACKUP_CRON`, tars
-  `SYNC_BASE`, prunes by `BACKUP_KEEP_DAYS`, and uploads offsite if `S3_BUCKET` is
-  set. Output goes to `/backups` and `/var/log/anki-backup.log`.
-- **Manual:** the dashboard's Create backup button runs the same script.
+- **Scheduled:** the dashboard binary's own scheduler runs on `BACKUP_CRON` (in
+  `TZ`), tars `SYNC_BASE`, prunes by `BACKUP_KEEP_DAYS`, and uploads offsite if
+  `S3_BUCKET` is set. Output goes to `/backups` and `/var/log/anki-backup.log`.
+- **Manual:** the dashboard's Create backup button runs the same code path, as
+  does `docker exec <container> dashboard -backup`.
 - **Upload:** to restore an archive kept elsewhere, upload it first — it lands
   in `BACKUP_DIR` and appears in the Restore picker. Must be `.tar.gz`, at most
   `MAX_UPLOAD_MB`, a plain filename, not already present, and it must pass
@@ -119,10 +176,9 @@ it, which is why it carries no credential.
   snapshot is written first. **Restart the container afterwards** so the sync
   server reloads the restored data — the restore itself does not do it, because
   a bad archive would otherwise put the container into a restart loop.
-- **Offsite:** `scripts/s3_upload.sh` signs a SigV4 `PUT` with openssl and sends
-  it with curl. On success it compares the returned ETag against the file's MD5.
-  A failed upload warns and keeps the local archive; it never fails the backup
-  run.
+- **Offsite:** the binary signs a SigV4 `PUT` with `crypto/hmac` and sends it
+  itself. On success it compares the returned ETag against the file's MD5. A
+  failed upload warns and keeps the local archive; it never fails the backup run.
 
 The backup log lives inside the container, so it resets when the container is
 recreated. The archives themselves are on the `/backups` volume and persist.

@@ -18,13 +18,15 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/dashboard ./cmd/da
 
 FROM alpine:3.20
 
-# All that is left is tini, to reap and forward signals, and tzdata for the
-# sync server's sense of local time.
+# All that is left is tini, to reap and forward signals, tzdata for the sync
+# server's sense of local time, and the CA bundle — needed to verify TLS to an
+# OIDC provider and to S3, since a static Go binary carries no roots of its own.
 #
 # Gone with this stage: openssl and curl, which existed only for the shell S3
 # signer, and crond, which scheduled the shell backup script. The binary now
 # owns the schedule, the archives, retention and the offsite upload.
 RUN apk add --no-cache \
+        ca-certificates \
         tzdata \
         tini
 

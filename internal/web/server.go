@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"anki-sync/internal/backup"
@@ -30,6 +31,11 @@ type Server struct {
 	tmpl   *template.Template
 	mux    *http.ServeMux
 	start  time.Time
+
+	// Discovery happens on the first login rather than at boot, so these are
+	// filled in later and read from several requests at once.
+	oidcMu sync.Mutex
+	oidc   *oidcClient
 }
 
 func New(cfg *config.Config, col *collect.Collector, runner *backup.Runner) (*Server, error) {
@@ -48,6 +54,8 @@ func New(cfg *config.Config, col *collect.Collector, runner *backup.Runner) (*Se
 	s.mux.HandleFunc("/healthz", s.handleHealthz)
 	s.mux.HandleFunc("/login", s.handleLogin)
 	s.mux.HandleFunc("/logout", s.handleLogout)
+	s.mux.HandleFunc("/auth/oidc/start", s.handleOIDCStart)
+	s.mux.HandleFunc("/auth/oidc/callback", s.handleOIDCCallback)
 	s.mux.Handle("/static/", http.FileServer(http.FS(assets)))
 
 	s.mux.HandleFunc("/", s.requireAuth(s.handleIndex))
@@ -75,11 +83,21 @@ type pageData struct {
 	Log   string
 	Error string
 	Next  string
+
+	// What the login page should offer. Both can be false, which is the
+	// no-auth-configured case where /login only ever redirects away.
+	PasswordLogin bool
+	OIDC          bool
+	OIDCLabel     string
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
-	// Every page needs to know whether signing out is a thing that exists.
+	// Every page needs to know whether signing out is a thing that exists, and
+	// the login page needs to know which ways in are offered.
 	data.Auth = s.cfg.AuthEnabled()
+	data.PasswordLogin = s.cfg.PasswordLoginEnabled()
+	data.OIDC = s.cfg.OIDCEnable
+	data.OIDCLabel = s.cfg.OIDCButtonLabel
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.tmpl.ExecuteTemplate(w, name, data); err != nil {
 		log.Printf("render %s: %v", name, err)
@@ -123,29 +141,30 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	next := r.URL.Query().Get("next")
-	if !strings.HasPrefix(next, "/") {
-		next = "/"
-	}
+	next := safeNext(r.URL.Query().Get("next"))
 
-	// With no password configured there is nothing to log in to.
+	// With nothing configured there is nothing to log in to.
 	if !s.cfg.AuthEnabled() {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 
 	if r.Method == http.MethodPost {
+		// OIDC does not hide the password field, it refuses it: a form posted
+		// from a cached page, or by hand, must not be a second way in.
+		if !s.cfg.PasswordLoginEnabled() {
+			http.Error(w, "Password sign-in is disabled: this dashboard signs in through its identity provider.", http.StatusForbidden)
+			return
+		}
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "bad form", http.StatusBadRequest)
 			return
 		}
 		if s.checkPassword(r.PostFormValue("password")) {
-			s.issueSession(w, r.PostFormValue("remember") != "")
-			target := r.PostFormValue("next")
-			if !strings.HasPrefix(target, "/") {
-				target = "/"
-			}
-			http.Redirect(w, r, target, http.StatusSeeOther)
+			// No subject: the local login has no user, and the audit lines say
+			// so by staying exactly as they were.
+			s.issueSession(w, r.PostFormValue("remember") != "", "")
+			http.Redirect(w, r, safeNext(r.PostFormValue("next")), http.StatusSeeOther)
 			return
 		}
 		w.WriteHeader(http.StatusUnauthorized)
