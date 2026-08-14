@@ -1,18 +1,19 @@
 # Anki Sync Server — Enhanced
 
-A single ~56 MB Docker image running the official Anki sync server, with
-scheduled backups and a web dashboard. No Python runtime, no application
-framework — three processes and some shell.
+A single Docker image running the official Anki sync server, with scheduled
+backups and a web dashboard. No Python runtime, no application framework — two
+static binaries.
 
 | Process | What it is |
 |---|---|
 | `anki-sync-server` | the official Rust sync server, a static musl binary |
-| `busybox httpd` | serves the dashboard on `:5000`, runs the CGI actions |
-| `busybox crond` | scheduled backups, and the dashboard's data file |
+| `dashboard` | one Go binary: the web dashboard, the login and the backup schedule |
 
-The dashboard is static HTML. Once a minute cron writes `stats.json` into the
-web root and the pages render it, so there is no application server to keep
-alive and nothing to attack but a file server.
+The dashboard renders each page as it is requested, reading the collections
+directly, so there is no data file to keep fresh and nothing served from disk but
+the stylesheet. The same binary owns the login and session cookies, the five
+backup actions, the schedule, retention and the offsite upload — there is no
+cron, no CGI and no shell in the request path.
 
 **Dashboard shows:** sync server status, version, uptime, storage split across
 collections / media / backups, per-user detail (each `.anki2` with card count,
@@ -26,6 +27,7 @@ delete.
 
 ```bash
 cp .env.example .env     # set SYNC_USER1 and DASHBOARD_PASSWORD at minimum
+                         # .env.example.full lists every setting at its default
 docker compose -f docker-compose.dev.yml up -d --build
 ```
 
@@ -45,25 +47,64 @@ context.
 
 ## Configuration
 
-All via `.env` (see `.env.example` for the full list).
+All via `.env`. Two starting points ship with the repo:
+
+- **`.env.example`** — the short one. Everything a normal install sets, and
+  nothing else. Start here.
+- **`.env.example.full`** — every variable below, each at its default. Copy it
+  if you would rather see the whole surface than look defaults up.
+
+Neither carries explanations any more; this section is the reference.
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `SYNC_USER1..N` | sync users, `user:pass` | — (required) |
-| `TZ` | container timezone; `BACKUP_CRON` fires in this zone | `UTC` |
-| `SYNC_PORT` / `SYNC_HOST` / `SYNC_BASE` | sync server bind + data dir | `8080` / `0.0.0.0` / `/data` |
+| `SYNC_USER1..N` | sync users, `user:pass`; number them from 1 without gaps | — (required) |
+| `TZ` | container timezone; the schedule fires in it | `UTC` |
+| `SYNC_HOST` | sync server bind address | `0.0.0.0` |
+| `SYNC_PORT` | sync server port | `8080` |
+| `SYNC_BASE` | collection data directory | `/data` |
 | `MAX_SYNC_PAYLOAD_MEGS` | per-request payload cap | `100` |
 | `DASHBOARD_PASSWORD` | login password; also enables the actions | — |
-| `OIDC_ENABLE` (+ `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URL`) | sign in through an identity provider instead | disabled |
-| `DASHBOARD_SECRET` | signs session cookies | random per boot |
 | `DASHBOARD_PORT` | dashboard port | `5000` |
-| `MAX_UPLOAD_MB` | size cap for dashboard archive uploads | `100` |
-| `BACKUP_CRON` | schedule (cron format) | `0 3 * * *` |
-| `BACKUP_KEEP_DAYS` | age at which archives are pruned; the newest 7 are always kept | `14` |
-| `S3_BUCKET` (+ `S3_ENDPOINT_URL`, `S3_PREFIX`, `S3_REGION`, AWS keys) | offsite target | disabled |
+| `DASHBOARD_SECRET` | signs session cookies | random per boot |
+| `OIDC_ENABLE` | sign in through a provider instead | `false` |
+| `OIDC_ISSUER` | provider base URL | — |
+| `OIDC_CLIENT_ID` | from the provider | — |
+| `OIDC_CLIENT_SECRET` | from the provider | — |
+| `OIDC_REDIRECT_URL` | must match the provider's registration exactly | — |
+| `OIDC_SCOPES` | requested scopes | `openid profile email` |
+| `OIDC_BUTTON_LABEL` | text on the sign-in button | `Sign in with SSO` |
+| `BACKUP_DIR` | where archives are written | `/backups` |
+| `BACKUP_CRON` | schedule, cron format (minute hour dom mon dow) | `0 3 * * *` |
+| `BACKUP_KEEP_DAYS` | prune age; the newest 7 are always kept | `14` |
+| `BACKUP_LOG` | the log the dashboard displays | `/var/log/anki-backup.log` |
+| `MAX_UPLOAD_MB` | cap on archives uploaded through the dashboard | `100` |
+| `S3_BUCKET` | offsite target; empty keeps backups local-only | — |
+| `S3_PREFIX` | key prefix | `anki` |
+| `S3_REGION` | signing region | `us-east-1` |
+| `S3_ENDPOINT_URL` | set for anything that is not AWS | — |
+| `AWS_ACCESS_KEY_ID` | S3 credential | — |
+| `AWS_SECRET_ACCESS_KEY` | S3 credential | — |
+| `AWS_SESSION_TOKEN` | only for temporary credentials | — |
+| `ANKI_SERVER_VERSION` | version the dashboard reports; set by the image | `26.08.1` |
+
+Add users as `SYNC_USER2`, `SYNC_USER3` and so on. Both the sync server and the
+dashboard stop at the first number that is not set, so leave no gaps — and do
+not include an empty `SYNC_USER2=`, which the sync server rejects outright as a
+malformed `user:pass`.
+
+`TZ` takes any tz database name — `Europe/Athens`, `Asia/Kolkata`. It sets the
+container clock, so backups fire at local times and log timestamps read local.
+
+Retention is by age, with a floor: archives older than `BACKUP_KEEP_DAYS` are
+pruned, except that the newest 7 survive whatever their age. Without the floor a
+container left off for a month would delete its whole history on the next backup.
 
 S3 works with AWS, MinIO, Backblaze B2, Cloudflare R2 and Wasabi — set
-`S3_ENDPOINT_URL` for anything that is not AWS.
+`S3_ENDPOINT_URL` for anything that is not AWS. **Watch for trailing whitespace
+on it.** The signer trims it, but an untrimmed endpoint corrupts both the URL and
+the signed Host header, and the server reports that as a flat 403 with no
+explanation.
 
 ## Auth
 
@@ -215,25 +256,26 @@ without the other and the System page is confidently wrong.
 ## Layout
 
 ```
-Dockerfile              # alpine + the pinned Rust binary
+Dockerfile              # alpine + the pinned Rust binary + the Go build
 docker-compose.yml      # run the built image
 docker-compose.dev.yml  # build from source
-entrypoint.sh           # auth config, cron, httpd, sync server, supervision
-www/                    # static dashboard: index, system, logs, style.css, app.js
-www/cgi-bin/            # backup, restore, delete, upload + shared common.sh
-scripts/stats.sh        # writes www/stats.json once a minute
-scripts/backup.sh       # tar + prune + offsite
-scripts/restore.sh      # restore + pre-restore snapshot
-scripts/s3_upload.sh    # SigV4 with openssl + curl
-scripts/healthcheck.sh  # sync server + dashboard
+entrypoint.sh           # timezone, then both processes and their supervision
+cmd/dashboard/          # main: config, scheduler, HTTP server, -backup, -healthcheck
+internal/web/           # pages, login, OIDC, sessions, CSRF, the five actions
+internal/collect/       # what the dashboard reads: users, card counts, storage
+internal/backup/        # tar, prune, restore, pre-restore snapshot, schedule
+internal/archive/       # tar header validation, with its own unit tests
+internal/s3/            # SigV4 signing and the offsite upload
+internal/config/        # the environment, read once at startup
 tests/                  # archive rejection suite, S3 signer test
 ```
 
 ## History
 
 This started as `python:3.12-slim` with the `anki`, `flask`, `waitress` and
-`boto3` wheels, at **327 MB**. The current image is **~56 MB** on amd64 and also
-builds for arm64.
+`boto3` wheels. Python, the application framework and every shell helper are
+gone: what ships now is two static binaries on Alpine, built for amd64 and
+arm64.
 
 `main` still holds the Python version if you need to fall back to it; the slim
 rewrite lives on `feat/slim-image`.
