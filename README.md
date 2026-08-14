@@ -221,6 +221,14 @@ it, which is why it carries no credential.
   itself. On success it compares the returned ETag against the file's MD5. A
   failed upload warns and keeps the local archive; it never fails the backup run.
 
+Archives are named `anki-backup-<origin>-<timestamp>.tar.gz`, where origin is
+`manual` or `scheduled` — the filename is the only record of where an archive
+came from, and it is what the dashboard's Kind column reads. Archives written
+before origins existed, and any uploaded under a name of your own, show as
+plain `backup`. Retention matches the `anki-backup-` prefix regardless, so it
+treats them all alike; `pre-restore-*.tar.gz` snapshots keep their own prefix
+and are never pruned.
+
 The backup log lives inside the container, so it resets when the container is
 recreated. The archives themselves are on the `/backups` volume and persist.
 

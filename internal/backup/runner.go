@@ -81,7 +81,7 @@ func (r *Runner) RunOnce(reason string) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	name, err := Create(r.cfg)
+	name, err := Create(r.cfg, reason)
 	if err != nil {
 		return "", err
 	}

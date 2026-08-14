@@ -312,14 +312,14 @@ func (c *Collector) backups() []Backup {
 		if err != nil {
 			continue
 		}
-		kind := "scheduled"
-		if strings.HasPrefix(e.Name(), "pre-restore-") {
-			kind = "pre-restore"
-		}
 		rows = append(rows, row{
 			b: Backup{
-				Name:  e.Name(),
-				Kind:  kind,
+				Name: e.Name(),
+				// Read back from the filename, which is the only place it is
+				// recorded. This used to be hardcoded to "scheduled", so a
+				// backup taken from the button claimed to be one the schedule
+				// had made.
+				Kind:  backup.Origin(e.Name()),
 				Size:  human(st.Size()),
 				Mtime: st.ModTime().Format("2006-01-02 15:04"),
 			},

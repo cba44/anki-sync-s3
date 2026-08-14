@@ -57,14 +57,20 @@ func IsInternal(name string) bool {
 
 // Create writes a new archive and returns its name.
 //
+// origin ("manual", "scheduled") goes into the filename, because the directory
+// listing is the only record of where an archive came from — nothing else
+// persists it, and the dashboard used to call every archive "scheduled" as a
+// result. An empty origin leaves the name in its original form, which is what
+// the pre-restore snapshot wants before it renames the file.
+//
 // The archive is built into a .part file and renamed once complete: written in
 // place, an interrupted backup leaves a truncated file that still looks like an
 // archive until something tries to read it.
-func Create(cfg Config) (string, error) {
+func Create(cfg Config, origin string) (string, error) {
 	if err := os.MkdirAll(cfg.BackupDir, 0o755); err != nil {
 		return "", err
 	}
-	name := Prefix + time.Now().Format("20060102-150405") + ".tar.gz"
+	name := Prefix + originSegment(origin) + time.Now().Format("20060102-150405") + ".tar.gz"
 	final := filepath.Join(cfg.BackupDir, name)
 
 	tmp, err := os.CreateTemp(cfg.BackupDir, ".backup-*.part")
@@ -85,6 +91,45 @@ func Create(cfg Config) (string, error) {
 		return "", err
 	}
 	return name, nil
+}
+
+// originSegment renders an origin for use in a filename, or "" if it cannot be
+// used as one. Only plain lowercase words are allowed: the origin ends up in a
+// path, and the timestamp that follows it is what tells the two apart when the
+// name is read back.
+func originSegment(origin string) string {
+	if origin == "" {
+		return ""
+	}
+	for _, r := range origin {
+		if r < 'a' || r > 'z' {
+			return ""
+		}
+	}
+	return origin + "-"
+}
+
+// Origin recovers what Create recorded. Archives written before origins existed,
+// and those uploaded under a name of someone else's choosing, report "backup":
+// the honest answer when the name carries no origin, and better than the guess
+// of "scheduled" this replaces.
+func Origin(name string) string {
+	switch {
+	case strings.HasPrefix(name, PreRestorePrefix):
+		return "pre-restore"
+	case !strings.HasPrefix(name, Prefix):
+		return "backup"
+	}
+	rest := strings.TrimPrefix(name, Prefix)
+	word, _, found := strings.Cut(rest, "-")
+	if !found || word == "" {
+		return "backup"
+	}
+	// A leading digit is the timestamp, not an origin.
+	if word[0] >= '0' && word[0] <= '9' {
+		return "backup"
+	}
+	return word
 }
 
 func writeArchive(w io.Writer, root string) error {
@@ -209,7 +254,9 @@ func Restore(cfg Config, name string) (snapshot string, err error) {
 	}
 	f.Close()
 
-	snapshot, err = Create(Config{SyncBase: cfg.SyncBase, BackupDir: cfg.BackupDir})
+	// No origin: the name is about to become a pre-restore one, and that prefix
+	// is the origin.
+	snapshot, err = Create(Config{SyncBase: cfg.SyncBase, BackupDir: cfg.BackupDir}, "")
 	if err != nil {
 		return "", fmt.Errorf("pre-restore snapshot failed, refusing to continue: %w", err)
 	}
