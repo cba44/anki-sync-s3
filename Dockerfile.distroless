@@ -1,0 +1,65 @@
+# The distroless image: no shell, no package manager, no busybox — the two
+# binaries and their data, and nothing else to attack.
+#
+#   docker build -f Dockerfile.distroless -t anki-sync-enhanced:distroless .
+#
+# There is no `docker exec sh` here. When something needs poking at, run the
+# Alpine image from Dockerfile instead; it is a first-class target, not a
+# stepping stone, and ships the identical dashboard binary.
+#
+# The builder stage below is duplicated from Dockerfile. Keep the two identical:
+# the images are only interchangeable because they ship the same binary, and
+# tests/image-parity.sh asserts that by comparing checksums.
+
+FROM afrima/anki-sync-server@sha256:20f738c78fa5fc1ace943c1f8a7ed47c1a1a12cd755177dc0e02f9300e137caa AS syncsrv
+
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/dashboard ./cmd/dashboard
+
+# Zone files come from a package here rather than being written by hand: the
+# sync server reads the system zone, and the base image below carries none.
+FROM alpine:3.20 AS tz
+RUN apk add --no-cache tzdata
+
+# The sync server's own image: distroless/static, already carrying the pinned
+# binary and a CA bundle. Building on it rather than beside it means the sync
+# binary is never copied between images and cannot drift from its digest.
+FROM afrima/anki-sync-server@sha256:20f738c78fa5fc1ace943c1f8a7ed47c1a1a12cd755177dc0e02f9300e137caa
+
+COPY --from=tz /usr/share/zoneinfo /usr/share/zoneinfo
+COPY --from=build /out/dashboard /usr/local/bin/dashboard
+# The sync server is already here, at /, from the base image. It is deliberately
+# not copied to /usr/local/bin as the Alpine image does: that would add a second
+# 35 MB copy of the same file. supervise.Find looks in both places.
+
+# Root, matching the Alpine image. The base runs as 65532, which cannot create
+# /data on a fresh root-owned volume, write /var/log/anki-backup.log, or point
+# /etc/localtime at a zone — so a non-root distroless image would not merely be
+# stricter, it would behave differently, which is the one thing these two images
+# must not do.
+USER root
+
+ENV ANKI_SERVER_VERSION=26.08.1 \
+    SYNC_BASE=/data \
+    SYNC_HOST=0.0.0.0 \
+    SYNC_PORT=8080 \
+    DASHBOARD_PORT=5000 \
+    BACKUP_DIR=/backups \
+    BACKUP_KEEP_DAYS=14 \
+    BACKUP_CRON="0 3 * * *" \
+    TZ=UTC
+
+VOLUME ["/data", "/backups"]
+EXPOSE 8080 5000
+
+# Exec form with no shell to fall back on — which is why the healthcheck was
+# built as a flag on the binary rather than as scripts/healthcheck.sh.
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
+    CMD ["/usr/local/bin/dashboard", "-healthcheck"]
+
+ENTRYPOINT ["/usr/local/bin/dashboard"]

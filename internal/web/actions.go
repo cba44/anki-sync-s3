@@ -87,8 +87,11 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The same code path the schedule uses, so a manual backup and a scheduled
-	// one cannot drift apart. The runner serialises them.
-	name, err := s.runner.RunOnce("manual")
+	// one cannot drift apart. The runner serialises them, and writes the log
+	// line itself — which is why the actor is passed in rather than audited
+	// here, where it would produce a second line saying the same thing.
+	_, subject, _ := s.session(r)
+	name, err := s.runner.RunOnce("manual", subject)
 	if err != nil {
 		s.audit(r, "manual backup FAILED: %v", err)
 		s.done(w, r, "error", "Backup failed: %v", err)

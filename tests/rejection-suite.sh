@@ -20,8 +20,18 @@ export MSYS_NO_PATHCONV=1
 
 cd "$(dirname "$0")/.."
 
-IMAGE=anki-sync-enhanced:latest
+# Both images ship the same binary, so both must pass this. Override to point
+# the suite at either one:
+#   IMAGE=anki-sync-enhanced:distroless DOCKERFILE=Dockerfile.distroless tests/rejection-suite.sh
+IMAGE=${IMAGE:-anki-sync-enhanced:latest}
+DOCKERFILE=${DOCKERFILE:-Dockerfile}
+
+# Nothing below runs a shell inside the container under test: the distroless
+# image has none. See tests/container.sh.
+. "$(dirname "$0")/container.sh"
+
 NAME=anki-rejection-test
+FIXTURES=anki-rejection-fixtures
 PORT=5099
 PASS=suitepass
 # no basic auth any more; the suite signs in and keeps a cookie
@@ -43,7 +53,7 @@ cleanup() {
   if [ "$KEEP" = "--keep" ]; then
     echo "containers '$NAME', 'anki-rejection-test-alt' and $TMP kept for inspection"
   else
-    docker rm -f "$NAME" anki-rejection-test-alt >/dev/null 2>&1 || true
+    docker rm -f "$NAME" "$FIXTURES" anki-rejection-test-alt >/dev/null 2>&1 || true
     rm -rf "$TMP"
   fi
 }
@@ -53,7 +63,7 @@ ok()   { pass=$((pass+1)); printf '  PASS  %s\n' "$1"; }
 bad()  { fail=$((fail+1)); printf '  FAIL  %s\n       %s\n' "$1" "$2"; }
 
 echo "== building =="
-docker build -q -t "$IMAGE" . >/dev/null
+docker build -q -f "$DOCKERFILE" -t "$IMAGE" . >/dev/null
 
 echo "== starting throwaway container on :$PORT =="
 mkdir -p "$TMP/fixtures"
@@ -95,12 +105,21 @@ login
 echo "  signed in, CSRF token acquired"
 
 # A rejected restore must extract nothing at all, so plant something to notice.
-docker exec "$NAME" sh -c 'mkdir -p /data/marker && echo KEEP > /data/marker/keep.txt'
+mkdir -p "$TMP/marker"
+printf 'KEEP\n' > "$TMP/marker/keep.txt"
+plant_marker() { cput "$NAME" "$TMP/marker" /data/; }
+plant_marker
 
-echo "== building fixtures inside the container =="
-docker cp tests/make-fixtures.sh "$NAME:/tmp/make-fixtures.sh" >/dev/null
-docker exec "$NAME" sh /tmp/make-fixtures.sh /tmp/fixtures >/dev/null
-docker cp "$NAME:/tmp/fixtures/." "$TMP/fixtures/" >/dev/null
+echo "== building fixtures in a helper container =="
+# In a helper, not in the container under test: the fixtures are built by a
+# shell script, and the image under test may have no shell. The helper is a
+# plain alpine, so this is identical for both images.
+docker rm -f "$FIXTURES" >/dev/null 2>&1 || true
+docker create --name "$FIXTURES" alpine:3.20 sh /tmp/make-fixtures.sh /tmp/fixtures >/dev/null
+docker cp tests/make-fixtures.sh "$FIXTURES:/tmp/make-fixtures.sh" >/dev/null
+docker start -a "$FIXTURES" >/dev/null 2>&1
+docker cp "$FIXTURES:/tmp/fixtures/." "$TMP/fixtures/" >/dev/null
+docker rm -f "$FIXTURES" >/dev/null 2>&1 || true
 
 # A fixture that did not make it to the host would upload as an empty body,
 # which the endpoint rejects — and every rejection assertion would pass while
@@ -114,7 +133,7 @@ done
 echo "  $(ls -1 "$TMP/fixtures" | wc -l) fixtures, all non-empty"
 
 marker_intact() {
-  [ "$(docker exec "$NAME" cat /data/marker/keep.txt 2>/dev/null)" = "KEEP" ]
+  [ "$(cvalue "$NAME" /data/marker/keep.txt)" = "KEEP" ]
 }
 
 # Actions redirect and carry their result in a one-shot flash cookie, so the
@@ -142,11 +161,11 @@ reject_upload() {
     Uploaded*) bad "upload rejects $2" "accepted it: $msg" ;;
     *) bad "upload rejects $2" "unexpected result: ${msg:-<no message>}" ;;
   esac
-  if docker exec "$NAME" test -e "/backups/up-$1"; then
+  if cexists "$NAME" "/backups/up-$1"; then
     bad "upload leaves nothing behind for $2" "up-$1 was stored"
   fi
   # A .part left behind would mean a rejected upload still consumed the volume.
-  if docker exec "$NAME" sh -c 'ls /backups/.upload-* >/dev/null 2>&1'; then
+  if cnames "$NAME" /backups | grep -q '^\.upload-'; then
     bad "upload leaves no .part for $2" "a partial file remains"
   fi
 }
@@ -164,9 +183,12 @@ reject_restore() {
   esac
   if ! marker_intact; then
     bad "restore extracted nothing for $2" "marker file was clobbered"
-    docker exec "$NAME" sh -c 'mkdir -p /data/marker && echo KEEP > /data/marker/keep.txt'
+    plant_marker
   fi
-  docker exec "$NAME" rm -f "/backups/res-$1"
+  # The rejected archive is left where it landed. Deleting it would need a shell
+  # in the container, and each fixture uses its own name, so nothing collides —
+  # they simply sit in the listing, which is what a real dropped-in bad archive
+  # would do too.
 }
 
 echo "== malicious archives =="
@@ -192,9 +214,9 @@ echo "== transport-level rejections =="
 # so this asserts the property that matters — nothing escaped — rather than a
 # particular error message, which that stripping makes unreachable.
 msg=$(upload_fixture "$TMP/fixtures/valid.tar.gz" "../escape.tar.gz")
-if docker exec "$NAME" sh -c 'test -e /escape.tar.gz -o -e /data/escape.tar.gz'; then
+if cexists "$NAME" /escape.tar.gz || cexists "$NAME" /data/escape.tar.gz; then
   bad "traversal in the filename escapes nothing" "a file landed outside /backups"
-elif docker exec "$NAME" test -e /backups/escape.tar.gz; then
+elif cexists "$NAME" /backups/escape.tar.gz; then
   ok "traversal in the filename escapes nothing (stored as a plain basename)"
 else
   case "$msg" in "Upload must be"*) ok "traversal in the filename is refused" ;;
@@ -236,7 +258,7 @@ msg=$(post_action /actions/restore -d "csrf=$(csrf)" -d "name=good.tar.gz")
 case "$msg" in Restored*) ok "valid archive restores" ;;
   *) bad "valid archive restores" "${msg:-<no message>}" ;; esac
 
-if [ "$(docker exec "$NAME" cat /data/alice/collection.anki2 2>/dev/null)" = "collection" ]; then
+if [ "$(cvalue "$NAME" /data/alice/collection.anki2)" = "collection" ]; then
   ok "restored contents are on disk"
 else
   bad "restored contents are on disk" "collection.anki2 missing or wrong"

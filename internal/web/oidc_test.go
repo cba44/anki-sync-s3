@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -131,6 +132,21 @@ func signJWT(t *testing.T, key *rsa.PrivateKey, claims map[string]any) string {
 
 func newTestServer(t *testing.T, cfg *config.Config) *Server {
 	t.Helper()
+	return newTestServerLogging(t, cfg, func(string, ...any) {})
+}
+
+// csrfTokenFor derives the token a page would carry for a given session cookie,
+// so a test can post an action without scraping HTML for it.
+func (s *Server) csrfTokenFor(cookieValue string) string {
+	parts := strings.Split(cookieValue, ":")
+	if len(parts) != 5 {
+		return ""
+	}
+	return sign(s.cfg.Secret, "csrf:"+parts[2])
+}
+
+func newTestServerLogging(t *testing.T, cfg *config.Config, logf func(string, ...any)) *Server {
+	t.Helper()
 	cfg.SyncBase = t.TempDir()
 	cfg.BackupDir = t.TempDir()
 	cfg.BackupLog = t.TempDir() + "/backup.log"
@@ -144,7 +160,7 @@ func newTestServer(t *testing.T, cfg *config.Config) *Server {
 		cfg.Secret = []byte("test-secret")
 	}
 	runner := backup.NewRunner(backup.Config{SyncBase: cfg.SyncBase, BackupDir: cfg.BackupDir, KeepDays: 14},
-		cfg.BackupCron, cfg.Location, func(string, ...any) {})
+		cfg.BackupCron, cfg.Location, logf)
 	s, err := New(cfg, collect.New(cfg), runner)
 	if err != nil {
 		t.Fatal(err)
@@ -257,6 +273,56 @@ func TestOIDCSubjectFallsBackToSub(t *testing.T) {
 	}
 	if subject != "f81d4fae-7dec-11d0" {
 		t.Errorf("subject = %q, want the bare sub", subject)
+	}
+}
+
+// Some providers use the username as the subject — a mock OIDC server did
+// exactly this — and "alice (alice)" is noise, not precision.
+func TestOIDCSubjectDoesNotRepeatItself(t *testing.T) {
+	const clientID = "anki-dashboard"
+	f := newFakeIssuer(t, clientID)
+	f.sub = "alice"
+	f.claims = map[string]any{"preferred_username": "alice"}
+	s := newTestServer(t, oidcConfig(f, clientID))
+
+	subject, ok := sessionSubject(t, login(t, s, f, nil))
+	if !ok {
+		t.Fatal("no session cookie issued")
+	}
+	if subject != "alice" {
+		t.Errorf("subject = %q, want %q", subject, "alice")
+	}
+}
+
+// Every action must name who took it, including the one whose log line is
+// written by the backup runner rather than by audit(). It was the exception for
+// a while: a manual backup logged what happened but never who did it.
+func TestManualBackupNamesTheActor(t *testing.T) {
+	var logged []string
+	cfg := &config.Config{Password: "hunter2"}
+	s := newTestServerLogging(t, cfg, func(format string, args ...any) {
+		logged = append(logged, fmt.Sprintf(format, args...))
+	})
+
+	// A session carrying a subject, as an OIDC login would produce.
+	rec := httptest.NewRecorder()
+	s.issueSession(rec, true, "alice (f81d4fae)")
+	cookie := rec.Result().Cookies()[0]
+
+	req := httptest.NewRequest(http.MethodPost, "/actions/backup",
+		strings.NewReader("csrf="+s.csrfTokenFor(cookie.Value)))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("backup returned %d, want 303: %s", rec.Code, rec.Body)
+	}
+
+	joined := strings.Join(logged, "\n")
+	if !strings.Contains(joined, "by alice (f81d4fae)") {
+		t.Errorf("the backup log does not name who took it:\n%s", joined)
 	}
 }
 

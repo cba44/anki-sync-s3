@@ -200,7 +200,9 @@ func describe(t *oidc.IDToken) string {
 	_ = t.Claims(&claims)
 
 	name := firstNonEmpty(claims.PreferredUsername, claims.Email, claims.Name)
-	if name == "" {
+	if name == "" || name == t.Subject {
+		// Some providers use the username as the subject, and "alice (alice)"
+		// is noise rather than precision.
 		return t.Subject
 	}
 	return fmt.Sprintf("%s (%s)", name, t.Subject)

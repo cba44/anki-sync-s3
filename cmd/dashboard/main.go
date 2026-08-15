@@ -1,8 +1,14 @@
-// Command dashboard serves the Anki sync server's web dashboard.
+// Command dashboard is the container's init process and everything that is not
+// the sync server itself.
 //
-// It replaces busybox httpd, the CGI scripts and scripts/stats.sh. In this
-// stage it serves the read-only views and the login; actions and backups still
-// live in shell and arrive in later stages.
+// It runs as PID 1, prepares the container, supervises anki-sync-server as its
+// child, serves the dashboard and its login, and owns the backup schedule,
+// retention and the offsite upload. Replaced along the way: busybox httpd, the
+// CGI scripts, crond, tini, four shell scripts and entrypoint.sh.
+//
+// The same binary ships in both images — Alpine and distroless — so nothing
+// here may depend on a shell, a package manager, or any file the distroless
+// base does not carry.
 package main
 
 import (
@@ -26,6 +32,7 @@ import (
 	"anki-sync/internal/backup"
 	"anki-sync/internal/collect"
 	"anki-sync/internal/config"
+	"anki-sync/internal/supervise"
 	"anki-sync/internal/web"
 )
 
@@ -64,7 +71,9 @@ func main() {
 	if *runBackup {
 		// Exec'd directly, so `docker exec <container> /usr/local/bin/dashboard
 		// -backup` works on an image with no shell.
-		if _, err := runner.RunOnce("manual"); err != nil {
+		// No actor: run from a terminal, there is no session and no person to
+		// name — the log line stays as it was.
+		if _, err := runner.RunOnce("manual", ""); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -96,6 +105,19 @@ func main() {
 		}
 	}
 
+	// From here on this process is PID 1: it prepares the container, owns the
+	// sync server as a child, and is the thing Docker signals. entrypoint.sh
+	// used to do all three.
+	if err := supervise.Prepare(cfg.SyncBase, cfg.BackupDir, cfg.BackupLog, os.Getenv("TZ"), log.Printf); err != nil {
+		log.Fatalf("%v", err)
+	}
+
+	log.Printf("starting Anki sync server on %s:%d (base=%s)", cfg.SyncHost, cfg.SyncPort, cfg.SyncBase)
+	child, err := supervise.Start("anki-sync-server")
+	if err != nil {
+		log.Fatalf("starting the sync server: %v", err)
+	}
+
 	// A malformed BACKUP_CRON costs the schedule, not the service: refusing to
 	// serve the sync server over a bad string in .env would be the worse
 	// failure.
@@ -105,11 +127,12 @@ func main() {
 		log.Printf("backups scheduled: %s (%s), next run %s, keeping %d days (at least %d archives)",
 			cfg.BackupCron, cfg.Location, runner.NextRun().Format(time.RFC3339), cfg.BackupKeepDays, backup.MinKeep)
 	}
-	defer runner.Stop()
+	// Not deferred: this function ends in os.Exit, which skips defers. Shutdown
+	// is explicit at the bottom.
 
-	srv, err := web.New(cfg, collect.New(cfg), runner)
-	if err != nil {
-		log.Fatalf("web: %v", err)
+	srv, werr := web.New(cfg, collect.New(cfg), runner)
+	if werr != nil {
+		log.Fatalf("web: %v", werr)
 	}
 
 	httpSrv := &http.Server{
@@ -118,20 +141,43 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	// Reported rather than fatal: as PID 1 we owe the sync server a SIGTERM
+	// before the container dies, and log.Fatalf here would exit around it.
+	listenErr := make(chan error, 1)
 	go func() {
 		log.Printf("dashboard listening on :%d", cfg.DashboardPort)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("listen: %v", err)
+			listenErr <- err
 		}
 	}()
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
-	<-stop
 
+	// Three ways this ends, and they do not mean the same thing to Docker.
+	code := 0
+	select {
+	case <-stop:
+		// Asked to stop: a clean exit, so a restart policy leaves us down.
+	case <-child.Done():
+		// The sync server died on its own. That is a failure, and saying so is
+		// what lets `restart: unless-stopped` bring it back and a crash loop
+		// stay visible instead of looking like a tidy shutdown.
+		log.Printf("sync server exited: %v", child.Err())
+		code = 1
+	case err := <-listenErr:
+		// A port already in use, typically. Syncing would carry on working, but
+		// silently without a dashboard, which is not what was asked for.
+		log.Printf("dashboard failed to listen: %v", err)
+		code = 1
+	}
+
+	child.Stop(10 * time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(ctx)
+	runner.Stop()
+	os.Exit(code)
 }
 
 func probe(port int) error {

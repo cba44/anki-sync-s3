@@ -1,19 +1,38 @@
 # Anki Sync Server — Enhanced
 
-A single Docker image running the official Anki sync server, with scheduled
-backups and a web dashboard. No Python runtime, no application framework — two
-static binaries.
+A Docker image running the official Anki sync server, with scheduled backups and
+a web dashboard. No Python runtime, no application framework — two static
+binaries and nothing else.
 
 | Process | What it is |
 |---|---|
+| `dashboard` | PID 1: the web dashboard, the login, the backup schedule, and supervisor of the process below |
 | `anki-sync-server` | the official Rust sync server, a static musl binary |
-| `dashboard` | one Go binary: the web dashboard, the login and the backup schedule |
 
 The dashboard renders each page as it is requested, reading the collections
 directly, so there is no data file to keep fresh and nothing served from disk but
 the stylesheet. The same binary owns the login and session cookies, the five
-backup actions, the schedule, retention and the offsite upload — there is no
-cron, no CGI and no shell in the request path.
+backup actions, the schedule, retention and the offsite upload — and, as PID 1,
+the container's startup and signal handling. There is no cron, no CGI, no init
+shim and no shell anywhere in the container's operation.
+
+## Two images
+
+Both are built from this source tree and **ship the identical `dashboard`
+binary** — `tests/image-parity.sh` asserts that by comparing checksums.
+
+| | Alpine (default) | Distroless |
+|---|---|---|
+| Build | `docker build .` | `docker build -f Dockerfile.distroless .` |
+| Base | `alpine:3.20` | the sync server's own distroless image |
+| Size | 64 MB | 56.3 MB |
+| Shell | yes — `docker exec sh` works | none at all |
+| Choose when | you want to poke around inside the container | you want the smallest attack surface |
+
+The Alpine image is the default and a first-class target, not a stepping stone:
+when something needs debugging, it is the one to run. The distroless image has
+no shell, no package manager and no coreutils, so `docker exec` can only run the
+two binaries it contains.
 
 **Dashboard shows:** sync server status, version, uptime, storage split across
 collections / media / backups, per-user detail (each `.anki2` with card count,
@@ -29,6 +48,13 @@ delete.
 cp .env.example .env     # set SYNC_USER1 and DASHBOARD_PASSWORD at minimum
                          # .env.example.full lists every setting at its default
 docker compose -f docker-compose.dev.yml up -d --build
+```
+
+That builds the Alpine image. For the distroless one, uncomment the
+`dockerfile:` line in `docker-compose.dev.yml`, or build it directly:
+
+```bash
+docker build -f Dockerfile.distroless -t anki-sync-enhanced:latest .
 ```
 
 Once the image exists, plain `docker compose up -d` runs it without a build
@@ -171,10 +197,26 @@ Recovery is `OIDC_ENABLE=false` and `docker compose up -d --force-recreate`.
 Syncing runs throughout; this only ever gates the dashboard, and `/healthz`
 keeps answering.
 
-Actions taken through an SSO session are named in the backup log — `restore
-anki-backup-20260814-030000.tar.gz by alice (f81d4fae-…)`, the readable claim
-with the provider's permanent subject beside it. Password sessions have no user,
-so their lines are unchanged.
+All five actions taken through an SSO session are named in the backup log —
+`restore anki-backup-scheduled-20260814-030000.tar.gz by alice (f81d4fae-…)`,
+the readable claim with the provider's permanent subject beside it. When a
+provider uses the username as the subject, it appears once rather than twice.
+Password sessions have no user, so their lines are unchanged, as are those from
+the schedule and from `dashboard -backup`.
+
+**A provider behind a privately-issued certificate** fails discovery with
+`x509: certificate signed by unknown authority`, because the image trusts public
+CAs only. Mount your CA in beside them — Go reads every file in that directory,
+so the public roots are kept:
+
+```yaml
+    volumes:
+      - ./ca.crt:/etc/ssl/certs/local-ca.crt:ro
+```
+
+That works on both images. The certificate must also carry a `subjectAltName`
+matching the issuer hostname; a Common Name alone has been ignored by Go since
+1.15, and fails with a different, more confusing error.
 
 Sessions last 30 days when "Remember me" is ticked, and end with the browser
 otherwise. They are signed with `DASHBOARD_SECRET`; leave it unset and a fresh
@@ -235,13 +277,27 @@ recreated. The archives themselves are on the `/backups` volume and persist.
 ## Tests
 
 ```bash
-bash tests/rejection-suite.sh    # archive validation, ~25 assertions
+go test ./internal/...           # archive validation, OIDC, config, supervision
+bash tests/rejection-suite.sh    # archive validation and sign-in modes, 37 assertions
 bash tests/s3-upload-test.sh     # SigV4 signer against a real MinIO
+bash tests/image-parity.sh       # the two images ship the same binary
 ```
 
-Both spin up their own throwaway containers and clean up after themselves;
+Both shell suites default to the Alpine image and take an override to run
+against the other — the gate is that they pass identically against both:
+
+```bash
+IMAGE=anki-sync-enhanced:distroless DOCKERFILE=Dockerfile.distroless \
+  bash tests/rejection-suite.sh
+```
+
+They spin up their own throwaway containers and clean up after themselves;
 neither touches a running deployment. `tests/rejection-suite.sh --keep` leaves
 the container running for inspection.
+
+Nothing in either suite runs a shell *inside* the container under test — the
+distroless image has none, so file reads, writes and existence checks go through
+`docker cp`, which needs nothing but the daemon. See `tests/container.sh`.
 
 The rejection suite writes tar headers by hand, because tar refuses to *create*
 the archives being tested — it strips leading `/` and `../`, which is exactly
@@ -250,11 +306,12 @@ file in `SYNC_BASE` survives every rejected restore.
 
 ## Upgrading the sync server
 
-The image pins `afrima/anki-sync-server` by manifest digest, so builds are
+Both images pin `afrima/anki-sync-server` by manifest digest, so builds are
 reproducible and the sync protocol version cannot move underneath you. To bump
-it, change **two things in `Dockerfile` together**:
+it, change **the same two things in `Dockerfile` and `Dockerfile.distroless`**:
 
-1. the digest on the `FROM … AS syncsrv` line
+1. the digest on the `FROM … AS syncsrv` line (twice in the distroless file: it
+   builds *on* that image as well as copying from it)
 2. `ANKI_SERVER_VERSION`
 
 The binary has no `--version` flag — it ignores unknown arguments and starts
@@ -264,18 +321,19 @@ without the other and the System page is confidently wrong.
 ## Layout
 
 ```
-Dockerfile              # alpine + the pinned Rust binary + the Go build
+Dockerfile              # alpine image: the default build
+Dockerfile.distroless   # distroless image: same binary, no shell
 docker-compose.yml      # run the built image
 docker-compose.dev.yml  # build from source
-entrypoint.sh           # timezone, then both processes and their supervision
-cmd/dashboard/          # main: config, scheduler, HTTP server, -backup, -healthcheck
+cmd/dashboard/          # main: PID 1, config, scheduler, -backup, -healthcheck
+internal/supervise/     # container prep, the sync server child, signals
 internal/web/           # pages, login, OIDC, sessions, CSRF, the five actions
 internal/collect/       # what the dashboard reads: users, card counts, storage
 internal/backup/        # tar, prune, restore, pre-restore snapshot, schedule
 internal/archive/       # tar header validation, with its own unit tests
 internal/s3/            # SigV4 signing and the offsite upload
 internal/config/        # the environment, read once at startup
-tests/                  # archive rejection suite, S3 signer test
+tests/                  # rejection suite, S3 signer test, image parity, helpers
 ```
 
 ## History

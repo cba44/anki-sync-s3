@@ -1,8 +1,14 @@
 # Development: builds the image from this checkout.
 #   docker compose -f docker-compose.dev.yml up -d --build
+#
+# Uncomment the dockerfile line below to run the distroless image instead. It
+# ships the identical binary and behaves the same; it simply has no shell, so
+# `docker exec` can only run the two binaries that are in it.
 services:
   anki-sync:
-    build: .
+    build:
+      context: .
+      # dockerfile: Dockerfile.distroless
     image: anki-sync-enhanced:latest
     container_name: anki-sync
     restart: unless-stopped

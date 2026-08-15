@@ -45,7 +45,7 @@ func (r *Runner) Start() error {
 	// syntax BACKUP_CRON has always used.
 	c := cron.New(cron.WithLocation(r.loc))
 	id, err := c.AddFunc(r.spec, func() {
-		if _, err := r.RunOnce("scheduled"); err != nil {
+		if _, err := r.RunOnce("scheduled", ""); err != nil {
 			r.logf("scheduled backup failed: %v", err)
 		}
 	})
@@ -77,15 +77,25 @@ func (r *Runner) NextRun() time.Time {
 // offsite step never fails the run: the archive is already on disk and
 // retention still has to happen, so an outage at the provider must not cost a
 // local backup.
-func (r *Runner) RunOnce(reason string) (string, error) {
+//
+// origin ("manual", "scheduled") shapes the filename, so it must stay a plain
+// word. actor names whoever pressed the button and appears only in the log —
+// empty for the schedule and for `dashboard -backup`, neither of which has a
+// person behind it. They are separate parameters because the log line is the
+// only place a name can go: a session subject is not something to put in a path.
+func (r *Runner) RunOnce(origin, actor string) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	name, err := Create(r.cfg, reason)
+	name, err := Create(r.cfg, origin)
 	if err != nil {
 		return "", err
 	}
-	r.logf("%s backup created: %s", reason, name)
+	if actor != "" {
+		r.logf("%s backup created: %s by %s", origin, name, actor)
+	} else {
+		r.logf("%s backup created: %s", origin, name)
+	}
 
 	if removed, err := Prune(r.cfg); err != nil {
 		r.logf("prune failed: %v", err)
