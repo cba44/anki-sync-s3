@@ -281,7 +281,15 @@ go test ./internal/...           # archive validation, OIDC, config, supervision
 bash tests/rejection-suite.sh    # archive validation and sign-in modes, 37 assertions
 bash tests/s3-upload-test.sh     # SigV4 signer against a real MinIO
 bash tests/image-parity.sh       # the two images ship the same binary
+bash tests/oidc-live-test.sh     # a real sign-in through a real provider
 ```
+
+`tests/oidc-live-test.sh` needs a mock OIDC provider with dynamic client
+registration — `OIDC_MOCK_URL` defaults to `http://localhost:9400` — and skips
+with exit 0 when none is running, so it is safe to run anywhere. It covers what
+an in-process fake cannot: DNS, a JWKS fetch from inside the container, a token
+exchange against software nobody here wrote, and an issuer string that has to
+match on both sides of the container boundary.
 
 Both shell suites default to the Alpine image and take an override to run
 against the other — the gate is that they pass identically against both:
