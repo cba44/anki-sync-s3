@@ -336,8 +336,8 @@ func extract(src, dest string) error {
 		// the right order.
 		//
 		// The destination itself is allowed: `tar -czf … -C dir .` writes a
-		// "./" entry for the root, and treating that as an escape rejects every
-		// archive the shell version ever produced.
+		// "./" entry for the root, and treating that as an escape would reject
+		// every archive made that way, including by hand.
 		root := filepath.Clean(dest)
 		target := filepath.Join(dest, filepath.FromSlash(h.Name))
 		if target != root && !strings.HasPrefix(target, root+string(os.PathSeparator)) {

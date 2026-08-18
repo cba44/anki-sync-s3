@@ -1,8 +1,10 @@
 # Anki Sync Server — Enhanced
 
 A Docker image running the official Anki sync server, with scheduled backups and
-a web dashboard. No Python runtime, no application framework — two static
-binaries and nothing else.
+a web dashboard. Two static binaries, and nothing else in the container.
+
+> **Just want it running?** [GETTING-STARTED.md](GETTING-STARTED.md) is the same
+> software explained for someone who does not want to read this file.
 
 | Process | What it is |
 |---|---|
@@ -13,8 +15,7 @@ The dashboard renders each page as it is requested, reading the collections
 directly, so there is no data file to keep fresh and nothing served from disk but
 the stylesheet. The same binary owns the login and session cookies, the five
 backup actions, the schedule, retention and the offsite upload — and, as PID 1,
-the container's startup and signal handling. There is no cron, no CGI, no init
-shim and no shell anywhere in the container's operation.
+the container's startup and signal handling.
 
 ## Two images
 
@@ -393,12 +394,3 @@ internal/config/        # the environment, read once at startup
 tests/                  # rejection suite, S3 signer test, image parity, helpers
 ```
 
-## History
-
-This started as `python:3.12-slim` with the `anki`, `flask`, `waitress` and
-`boto3` wheels. Python, the application framework and every shell helper are
-gone: what ships now is two static binaries on Alpine, built for amd64 and
-arm64.
-
-`main` still holds the Python version if you need to fall back to it; the slim
-rewrite lives on `feat/slim-image`.

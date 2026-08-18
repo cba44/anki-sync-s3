@@ -1,10 +1,9 @@
 // Package collect gathers everything the dashboard displays, reading the
 // filesystem and /proc at request time.
 //
-// This replaces scripts/stats.sh and the stats.json file it wrote once a
-// minute. Rendering per request removes the staleness window, the atomic-write
-// dance, and the cron entry that turned out to be the single most fragile part
-// of the shell version.
+// Nothing is cached to a file on a timer: gathering it per request costs a few
+// milliseconds and removes the staleness window, the atomic-write dance and the
+// scheduled job that would otherwise keep it fresh.
 package collect
 
 import (
@@ -178,9 +177,8 @@ func syncUsers() []string {
 
 // userDetails walks SYNC_BASE. The layout is <user>/collection.anki2,
 // <user>/media.db and <user>/media/ — confirmed against a real client sync.
-// Note "media", not "collection.media": that name is the client-side
-// convention, and the Python dashboard looked for it, which is why media read
-// 0 B for the life of that version.
+// Note "media", not "collection.media": the latter is the client-side
+// convention, and looking for it here reports 0 B for every user.
 func (c *Collector) userDetails() []User {
 	dirs, err := os.ReadDir(c.cfg.SyncBase)
 	if err != nil {

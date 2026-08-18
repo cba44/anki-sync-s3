@@ -12,12 +12,6 @@ backups/
 *.anki2-*
 *.log
 
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-
 # Editors / OS
 .vscode/
 .idea/

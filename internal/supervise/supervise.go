@@ -1,11 +1,9 @@
-// Package supervise holds what entrypoint.sh used to do: prepare the container,
-// start the sync server, and tie the two processes' lifetimes together.
+// Package supervise prepares the container, starts the sync server, and ties
+// the two processes' lifetimes together.
 //
-// It lives in Go rather than in a shell script because the distroless image has
-// no shell to run one — and because doing it once, in one language, is what
-// keeps the Alpine and distroless images behaving identically. The polling loop
-// the script used existed only because busybox ash has no `wait -n`; a channel
-// replaces it.
+// It is Go rather than a startup script because the distroless image has no
+// shell to run one, and because doing it once, in one language, is what keeps
+// the two images behaving identically.
 package supervise
 
 import (
@@ -17,8 +15,8 @@ import (
 	"time"
 )
 
-// Prepare does the setup entrypoint.sh did before starting anything: refuse to
-// run without a sync user, create the directories both processes assume, and
+// Prepare does the setup that must happen before either process starts: refuse
+// to run without a sync user, create the directories both processes assume, and
 // point /etc/localtime at TZ.
 func Prepare(syncBase, backupDir, backupLog, tz string, logf func(string, ...any)) error {
 	if os.Getenv("SYNC_USER1") == "" {

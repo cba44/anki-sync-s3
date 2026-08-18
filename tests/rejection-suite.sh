@@ -2,10 +2,8 @@
 # Fire malicious archives at the dashboard's upload and restore endpoints and
 # assert every one is refused.
 #
-# verify_archive() is the only thing standing between a crafted archive and
-# `tar -xzf` over live sync data, and it was rewritten from Python's tarfile
-# walk into shell scanning `tar -tvzf` output. This suite is what says that
-# rewrite still holds.
+# Archive validation is the only thing standing between a crafted archive and
+# an extraction over live sync data. This suite is what says it still holds.
 #
 # Runs entirely against a throwaway container with its own empty volumes.
 # Needs: docker, curl. Nothing else on the host.

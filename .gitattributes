@@ -1,8 +1,6 @@
 # The container is Linux — these must stay LF even when checked out on Windows.
 *.sh text eol=lf
-entrypoint.sh text eol=lf
-*.py text eol=lf
-Dockerfile text eol=lf
+Dockerfile* text eol=lf
 *.yml text eol=lf
 *.html text eol=lf
 *.md text eol=lf

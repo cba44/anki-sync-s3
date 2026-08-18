@@ -1,12 +1,12 @@
 // Package archive validates backup archives before they are stored or
 // unpacked over live sync data.
 //
-// The shell version scraped the text of `tar -tvzf`, which cost real
-// vulnerabilities: busybox tar silently rewrites a dangerous member name and
-// mentions it only on stderr, so a check reading stdout saw "etc/passwd" for an
-// archive that actually stored "../../etc/passwd". Reading headers as data
-// removes that entire class of problem — there is no output format to
-// misparse, and no second implementation deciding what a name means.
+// Headers are read as data rather than by parsing the output of a tar command.
+// That distinction is the whole point: tar implementations silently rewrite a
+// dangerous member name and mention it only on stderr, so a check reading
+// stdout sees "etc/passwd" for an archive that actually stores
+// "../../etc/passwd". There is no output format here to misparse, and no
+// second implementation deciding what a name means.
 package archive
 
 import (

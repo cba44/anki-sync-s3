@@ -1,9 +1,7 @@
 // Package config reads the container's environment once, at startup.
 //
-// The same variable names the shell version used, so an existing .env keeps
-// working unchanged. There is no username to configure — the login asks for a
-// password only — and no auth-mode switch: what is configured determines the
-// behaviour.
+// There is no username to configure — the login asks for a password only — and
+// no auth-mode switch: what is configured determines the behaviour.
 package config
 
 import (

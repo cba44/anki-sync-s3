@@ -1,8 +1,8 @@
 // Package web serves the dashboard: server-rendered pages, a login, and the
 // small JSON endpoint the pages poll for live numbers.
 //
-// This replaces busybox httpd plus the static files it served. Pages are
-// rendered per request, so there is no stats.json and no cron job writing it.
+// Pages are rendered per request, straight from the collections on disk, so
+// there is no cached data file to keep fresh.
 package web
 
 import (

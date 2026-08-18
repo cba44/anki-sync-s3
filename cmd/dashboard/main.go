@@ -3,8 +3,7 @@
 //
 // It runs as PID 1, prepares the container, supervises anki-sync-server as its
 // child, serves the dashboard and its login, and owns the backup schedule,
-// retention and the offsite upload. Replaced along the way: busybox httpd, the
-// CGI scripts, crond, tini, four shell scripts and entrypoint.sh.
+// retention and the offsite upload.
 //
 // The same binary ships in both images — Alpine and distroless — so nothing
 // here may depend on a shell, a package manager, or any file the distroless
@@ -106,8 +105,7 @@ func main() {
 	}
 
 	// From here on this process is PID 1: it prepares the container, owns the
-	// sync server as a child, and is the thing Docker signals. entrypoint.sh
-	// used to do all three.
+	// sync server as a child, and is the thing Docker signals.
 	if err := supervise.Prepare(cfg.SyncBase, cfg.BackupDir, cfg.BackupLog, os.Getenv("TZ"), log.Printf); err != nil {
 		log.Fatalf("%v", err)
 	}
