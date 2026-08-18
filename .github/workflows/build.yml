@@ -1,0 +1,134 @@
+# Build and publish both images. Never runs on a push: publishing is asked for,
+# by clicking Run workflow or by the upstream watcher calling this.
+name: Build and push
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build. Defaults to whatever triggered the run.
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-push
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: alpine
+            dockerfile: Dockerfile
+            suffix: ''
+          - variant: distroless
+            dockerfile: Dockerfile.distroless
+            suffix: '-distroless'
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Resolve the upstream version and tags
+        id: meta
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          set -euo pipefail
+
+          # Registries reject uppercase, and GitHub owners may contain it.
+          repo_lower=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          name_lower=$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')
+
+          # The base image is unpinned, so the version is whatever :latest
+          # resolves to now. Reading it here keeps the tag, the label and the
+          # System page describing the same image.
+          tags_json=$(curl -fsS --max-time 30 \
+            "https://hub.docker.com/v2/repositories/afrima/anki-sync-server/tags?page_size=100&ordering=last_updated")
+          base_digest=$(echo "$tags_json" | jq -r '.results[] | select(.name=="latest") | .digest')
+          version=$(echo "$tags_json" | jq -r --arg d "$base_digest" \
+            '.results[] | select(.digest==$d) | .name' | grep -vE '^latest$|rc' | head -1)
+
+          if [ -z "$base_digest" ] || [ -z "$version" ]; then
+            echo "::error::Could not resolve afrima/anki-sync-server:latest to a version and digest"
+            exit 1
+          fi
+          echo "building against ${version} (${base_digest})"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "base_digest=$base_digest" >> "$GITHUB_OUTPUT"
+
+          short_sha=$(git rev-parse --short HEAD)
+          suffix='${{ matrix.suffix }}'
+
+          # :latest and :<version> move with each publish; the sha tag never
+          # does, so a deployment can pin one build and roll back to it.
+          {
+            echo "tags<<EOF"
+            for prefix in "ghcr.io/${repo_lower}" ${DOCKERHUB_USERNAME:+"docker.io/${DOCKERHUB_USERNAME}/${name_lower}"}; do
+              echo "${prefix}:latest${suffix}"
+              echo "${prefix}:${version}${suffix}"
+              echo "${prefix}:${version}-${short_sha}${suffix}"
+            done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          # Without the secrets the run publishes to GHCR rather than failing.
+          if [ -n "${DOCKERHUB_USERNAME}" ]; then
+            echo "dockerhub=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dockerhub=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::DOCKERHUB_USERNAME is not set — publishing to GHCR only."
+          fi
+
+      # arm64 is emulated, so this job is slow; the layer cache below helps.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: steps.meta.outputs.dockerhub == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.variant }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            ANKI_SERVER_VERSION=${{ steps.meta.outputs.version }}
+            BASE_DIGEST=${{ steps.meta.outputs.base_digest }}
+          cache-from: type=gha,scope=${{ matrix.variant }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}
+
+      - name: Summary
+        run: |
+          {
+            echo "### ${{ matrix.variant }} — anki-sync-server ${{ steps.meta.outputs.version }}"
+            echo "base: \`${{ steps.meta.outputs.base_digest }}\`"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -34,6 +34,42 @@ when something needs debugging, it is the one to run. The distroless image has
 no shell, no package manager and no coreutils, so `docker exec` can only run the
 two binaries it contains.
 
+### Published tags
+
+`.github/workflows/build.yml` builds both images for `linux/amd64` and
+`linux/arm64` and pushes six tags — three shapes, twice:
+
+| Tag | Moves? |
+|---|---|
+| `:latest` / `:latest-distroless` | yes, with every publish |
+| `:26.08.1` / `:26.08.1-distroless` | yes — the sync server version, republished as this repo changes |
+| `:26.08.1-<short-sha>` / `…-distroless` | **never** — pin this one, and roll back to it |
+
+The version in those tags is resolved from the registry during the build, the
+same value passed to `ANKI_SERVER_VERSION` and shown on the System page, so the
+tag and the contents cannot disagree.
+
+Publishing goes to GHCR always, using the built-in `GITHUB_TOKEN`, and to Docker
+Hub as well when the `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets exist —
+without them the run still publishes to GHCR and says so. **The build never runs
+on a push:** it is triggered by hand, or by the watcher below.
+
+### Following the base image
+
+`.github/workflows/watch-upstream.yml` runs daily. Since the Dockerfiles follow
+`:latest`, there is nothing in the repo to bump — a rebuild *is* the update. The
+only question is whether one is needed, and that answer lives in the images
+themselves: each build stamps the base digest it used as
+`org.opencontainers.image.base.digest`, and the watcher reads that label back
+off the published `:latest` and compares it with upstream's current digest.
+Different, or nothing published yet, means build. No repo state, no bot commits.
+
+Release candidates live under separate `*-rc` tags, so following `latest` never
+picks one up.
+
+If you would rather approve each upgrade, remove the `schedule:` trigger — the
+build workflow is manual anyway, so nothing else changes.
+
 **Dashboard shows:** sync server status, version, uptime, storage split across
 collections / media / backups, per-user detail (each `.anki2` with card count,
 media size and file count, last sync), the backup list, container and resource
@@ -314,17 +350,30 @@ file in `SYNC_BASE` survives every rejected restore.
 
 ## Upgrading the sync server
 
-Both images pin `afrima/anki-sync-server` by manifest digest, so builds are
-reproducible and the sync protocol version cannot move underneath you. To bump
-it, change **the same two things in `Dockerfile` and `Dockerfile.distroless`**:
+Nothing to edit: both images build `FROM afrima/anki-sync-server:latest`, so
+every build picks up whatever upstream has published, and the daily workflow
+rebuilds when that moves. Upgrading is a rebuild.
 
-1. the digest on the `FROM … AS syncsrv` line (twice in the distroless file: it
-   builds *on* that image as well as copying from it)
-2. `ANKI_SERVER_VERSION`
+The trade, taken deliberately: **the same commit does not always produce the
+same image.** Build today and in a month and the sync protocol version inside
+may differ, with nothing in the repo recording which one you got. The published
+`:<version>-<sha>` tags are the way to pin a known build, and each image carries
+the base digest it was built from as `org.opencontainers.image.base.digest` —
+that label is also how the daily workflow decides whether a rebuild is needed.
 
-The binary has no `--version` flag — it ignores unknown arguments and starts
-serving — so that env var is the only thing the dashboard can report. Change one
-without the other and the System page is confidently wrong.
+The sync binary has no `--version` flag — it ignores unknown arguments and
+starts serving — so the dashboard can only report what it is told. The workflow
+resolves the version from the registry at build time and passes it as
+`ANKI_SERVER_VERSION`, which is what the System page shows. A local
+`docker build .` without that argument reports `latest (unpinned)` rather than
+guessing:
+
+```bash
+docker build \
+  --build-arg ANKI_SERVER_VERSION=26.08.1 \
+  --build-arg BASE_DIGEST=sha256:… \
+  -t anki-sync-enhanced:latest .
+```
 
 ## Layout
 

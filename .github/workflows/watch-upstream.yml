@@ -1,0 +1,75 @@
+# Rebuild when afrima/anki-sync-server moves.
+#
+# The Dockerfiles follow :latest, so a rebuild is the whole update. Whether one
+# is needed is read from the published image itself: every build stamps the base
+# digest it used as an OCI label, and this compares that with upstream's.
+name: Watch upstream image
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: watch-upstream
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compare upstream against what was last published
+        id: check
+        run: |
+          set -euo pipefail
+          upstream=afrima/anki-sync-server
+          published="ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]'):latest"
+
+          tags_json=$(curl -fsS --max-time 30 \
+            "https://hub.docker.com/v2/repositories/${upstream}/tags?page_size=100&ordering=last_updated")
+          upstream_digest=$(echo "$tags_json" | jq -r '.results[] | select(.name=="latest") | .digest')
+          # Release candidates live under their own tags; never follow one.
+          upstream_version=$(echo "$tags_json" | jq -r --arg d "$upstream_digest" \
+            '.results[] | select(.digest==$d) | .name' | grep -vE '^latest$|rc' | head -1)
+
+          if [ -z "$upstream_digest" ]; then
+            echo "::error::Could not read a digest for ${upstream}:latest"
+            exit 1
+          fi
+
+          # Nothing published yet fails here, which reads as "needs building".
+          built_digest=$(docker buildx imagetools inspect "$published" --format '{{json .Image}}' 2>/dev/null \
+            | jq -r '[.. | objects | select(has("config")) | .config.Labels // {}
+                      | .["org.opencontainers.image.base.digest"] // empty] | first // empty' 2>/dev/null || true)
+
+          echo "upstream : $upstream_version $upstream_digest"
+          echo "published: ${built_digest:-<nothing published yet>}"
+
+          if [ "$built_digest" = "$upstream_digest" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Published images already carry ${upstream_version}; nothing to build."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Upstream is at ${upstream_version} (${upstream_digest}); rebuilding."
+          fi
+
+  # Called rather than left to a push: a push made with GITHUB_TOKEN does not
+  # trigger workflows.
+  publish:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    uses: ./.github/workflows/build.yml
+    secrets: inherit
