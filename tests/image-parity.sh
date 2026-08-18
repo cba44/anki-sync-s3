@@ -14,8 +14,8 @@ export MSYS_NO_PATHCONV=1
 
 cd "$(dirname "$0")/.."
 
-ALPINE=${ALPINE_IMAGE:-anki-sync-enhanced:latest}
-DISTROLESS=${DISTROLESS_IMAGE:-anki-sync-enhanced:distroless}
+ALPINE=${ALPINE_IMAGE:-anki-sync-s3:latest}
+DISTROLESS=${DISTROLESS_IMAGE:-anki-sync-s3:distroless}
 
 TMP=$(mktemp -d)
 if command -v cygpath >/dev/null 2>&1; then TMP=$(cygpath -m "$TMP"); fi

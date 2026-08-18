@@ -1,6 +1,6 @@
 # The distroless image: no shell, no package manager, no coreutils.
 #
-#   docker build -f Dockerfile.distroless -t anki-sync-enhanced:distroless .
+#   docker build -f Dockerfile.distroless -t anki-sync-s3:distroless .
 #
 # When something needs poking at, run the Alpine image from Dockerfile — it is a
 # first-class target with the identical binary, and its builder stage is

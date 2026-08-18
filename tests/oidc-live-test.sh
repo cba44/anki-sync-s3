@@ -11,7 +11,7 @@
 # skips cleanly when one is not running — so it is safe in any pipeline:
 #
 #   OIDC_MOCK_URL=http://localhost:9400 tests/oidc-live-test.sh
-#   IMAGE=anki-sync-enhanced:distroless DOCKERFILE=Dockerfile.distroless \
+#   IMAGE=anki-sync-s3:distroless DOCKERFILE=Dockerfile.distroless \
 #     tests/oidc-live-test.sh
 #
 # Verified against a uvicorn-based mock whose authorize page takes a `sub` field.
@@ -24,7 +24,7 @@ cd "$(dirname "$0")/.."
 . "$(dirname "$0")/container.sh"
 
 MOCK=${OIDC_MOCK_URL:-http://localhost:9400}
-IMAGE=${IMAGE:-anki-sync-enhanced:latest}
+IMAGE=${IMAGE:-anki-sync-s3:latest}
 DOCKERFILE=${DOCKERFILE:-Dockerfile}
 NAME=anki-oidc-live
 PORT=5091

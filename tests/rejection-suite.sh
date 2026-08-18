@@ -20,8 +20,8 @@ cd "$(dirname "$0")/.."
 
 # Both images ship the same binary, so both must pass this. Override to point
 # the suite at either one:
-#   IMAGE=anki-sync-enhanced:distroless DOCKERFILE=Dockerfile.distroless tests/rejection-suite.sh
-IMAGE=${IMAGE:-anki-sync-enhanced:latest}
+#   IMAGE=anki-sync-s3:distroless DOCKERFILE=Dockerfile.distroless tests/rejection-suite.sh
+IMAGE=${IMAGE:-anki-sync-s3:latest}
 DOCKERFILE=${DOCKERFILE:-Dockerfile}
 
 # Nothing below runs a shell inside the container under test: the distroless

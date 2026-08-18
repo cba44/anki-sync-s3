@@ -9,7 +9,7 @@ services:
     build:
       context: .
       # dockerfile: Dockerfile.distroless
-    image: anki-sync-enhanced:latest
+    image: anki-sync-s3:latest
     container_name: anki-sync
     restart: unless-stopped
     env_file: .env

@@ -1,4 +1,4 @@
-# Anki Sync Server — Enhanced
+# Anki Sync Server with S3
 
 A Docker image running the official Anki sync server, with scheduled backups and
 a web dashboard. Two static binaries, and nothing else in the container.
@@ -91,7 +91,7 @@ That builds the Alpine image. For the distroless one, uncomment the
 `dockerfile:` line in `docker-compose.dev.yml`, or build it directly:
 
 ```bash
-docker build -f Dockerfile.distroless -t anki-sync-enhanced:latest .
+docker build -f Dockerfile.distroless -t anki-sync-s3:latest .
 ```
 
 Once the image exists, plain `docker compose up -d` runs it without a build
@@ -332,7 +332,7 @@ Both shell suites default to the Alpine image and take an override to run
 against the other — the gate is that they pass identically against both:
 
 ```bash
-IMAGE=anki-sync-enhanced:distroless DOCKERFILE=Dockerfile.distroless \
+IMAGE=anki-sync-s3:distroless DOCKERFILE=Dockerfile.distroless \
   bash tests/rejection-suite.sh
 ```
 
@@ -373,7 +373,7 @@ guessing:
 docker build \
   --build-arg ANKI_SERVER_VERSION=26.08.1 \
   --build-arg BASE_DIGEST=sha256:… \
-  -t anki-sync-enhanced:latest .
+  -t anki-sync-s3:latest .
 ```
 
 ## Layout
