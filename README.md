@@ -319,6 +319,8 @@ backup taken mid-sync holds a consistent database rather than a `.anki2` and a
 a checkpointed copy does not need them. A database that cannot be snapshotted is
 copied as-is with a warning, because an imperfect backup beats none.
 
+The backup log is capped at 4 MB, oldest lines dropped first.
+
 Archives are named `anki-backup-<origin>-<timestamp>.tar.gz`, where origin is
 `manual` or `scheduled` — the filename is the only record of where an archive
 came from, and it is what the dashboard's Kind column reads. Archives written

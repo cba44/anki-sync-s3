@@ -28,6 +28,7 @@ import (
 	// working on an image that carries no tzdata package.
 	_ "time/tzdata"
 
+	"anki-sync/internal/auditlog"
 	"anki-sync/internal/backup"
 	"anki-sync/internal/collect"
 	"anki-sync/internal/config"
@@ -37,18 +38,13 @@ import (
 )
 
 // logToFileAnd returns a logger that writes to the backup log the dashboard
-// displays as well as the container log, so scheduled activity is visible in
-// both places — as it was when cron redirected the shell scripts there.
+// displays as well as to the container log, so scheduled activity is visible in
+// both places. The file is capped; the container log is Docker's problem.
 func logToFileAnd(path string) func(string, ...any) {
 	return func(format string, args ...any) {
 		msg := fmt.Sprintf(format, args...)
 		log.Print(msg)
-		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-		if err != nil {
-			return
-		}
-		defer f.Close()
-		fmt.Fprintf(f, "[%s] %s\n", time.Now().Format(time.RFC3339), msg)
+		_ = auditlog.Append(path, msg)
 	}
 }
 

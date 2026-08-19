@@ -9,9 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"anki-sync/internal/archive"
+	"anki-sync/internal/auditlog"
 	"anki-sync/internal/backup"
 )
 
@@ -72,14 +72,10 @@ func (s *Server) audit(r *http.Request, format string, args ...any) {
 	if _, subject, ok := s.session(r); ok && subject != "" {
 		msg += " by " + subject
 	}
-	line := fmt.Sprintf("[%s] %s\n", time.Now().Format(time.RFC3339), msg)
-	f, err := os.OpenFile(s.cfg.BackupLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		log.Print(strings.TrimSpace(line))
-		return
+	// Capped, so an action every few minutes cannot fill the volume over a year.
+	if err := auditlog.Append(s.cfg.BackupLog, msg); err != nil {
+		log.Print(msg)
 	}
-	defer f.Close()
-	_, _ = f.WriteString(line)
 }
 
 func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
