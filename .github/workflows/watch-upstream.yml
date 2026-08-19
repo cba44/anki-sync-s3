@@ -12,7 +12,7 @@ on:
 
 permissions:
   contents: read
-  packages: write
+  packages: read
 
 concurrency:
   group: watch-upstream
@@ -71,6 +71,11 @@ jobs:
   publish:
     needs: check
     if: needs.check.outputs.changed == 'true'
+    # A called workflow gets no more than the calling job has: build.yml pushes
+    # images and commits the version into the docs.
+    permissions:
+      contents: write
+      packages: write
     uses: ./.github/workflows/build.yml
     secrets: inherit
 
