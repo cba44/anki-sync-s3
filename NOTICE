@@ -1,0 +1,25 @@
+Anki Sync Server with S3
+Copyright (C) 2026 the anki-sync-s3 contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version. See LICENSE for the full text.
+
+--------------------------------------------------------------------------------
+Bundled software
+
+The published container images also contain `anki-sync-server`, which is not
+part of this project:
+
+  Anki — https://github.com/ankitects/anki
+  Copyright (C) Ankitects Pty Ltd and contributors
+  Licensed under the GNU Affero General Public License, version 3 or later
+
+The images obtain that binary from the unofficial build published at
+docker.io/afrima/anki-sync-server (https://github.com/mathieu-keller/anki-sync-server),
+which compiles it from the Anki source above. Its complete corresponding source
+is available from the Anki repository.
+
+The dashboard in this repository is a separate program that supervises and
+displays information about that binary; it does not link against it.
