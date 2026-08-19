@@ -255,6 +255,12 @@ That works on both images. The certificate must also carry a `subjectAltName`
 matching the issuer hostname; a Common Name alone has been ignored by Go since
 1.15, and fails with a different, more confusing error.
 
+Five failed password attempts from one address lock that address out for 15
+minutes; a correct password clears the count. The address comes from the
+connection and never from a header, so behind a reverse proxy every client looks
+like the proxy and the limit becomes global. The counter lives in memory, so
+restarting the container clears a lockout.
+
 Sessions last 30 days when "Remember me" is ticked, and end with the browser
 otherwise. They are signed with `DASHBOARD_SECRET`; leave it unset and a fresh
 key is generated each boot, so a restart signs everyone out.

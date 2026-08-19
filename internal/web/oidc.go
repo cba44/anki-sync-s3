@@ -95,6 +95,15 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Each start costs a request to the provider, so this endpoint is capped
+	// too — looser than the password login, since there is nothing to guess.
+	if locked, _ := s.oidcLimit.blocked(clientKey(r)); locked {
+		w.WriteHeader(http.StatusTooManyRequests)
+		s.render(w, "login.html", pageData{Page: "login", Error: "Too many sign-in attempts. Wait a moment and try again.", Next: "/"})
+		return
+	}
+	s.oidcLimit.fail(clientKey(r))
+
 	c, err := s.client(r.Context())
 	if err != nil {
 		// No fallback by design: the dashboard never becomes more readable than

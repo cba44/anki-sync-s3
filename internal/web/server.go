@@ -8,6 +8,7 @@ package web
 import (
 	"embed"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"log"
 	"net/http"
@@ -36,6 +37,10 @@ type Server struct {
 	// filled in later and read from several requests at once.
 	oidcMu sync.Mutex
 	oidc   *oidcClient
+
+	// Guessing a one-password login is otherwise unlimited; see ratelimit.go.
+	loginLimit *limiter
+	oidcLimit  *limiter
 }
 
 func New(cfg *config.Config, col *collect.Collector, runner *backup.Runner) (*Server, error) {
@@ -46,7 +51,11 @@ func New(cfg *config.Config, col *collect.Collector, runner *backup.Runner) (*Se
 		return nil, err
 	}
 
-	s := &Server{cfg: cfg, col: col, runner: runner, tmpl: tmpl, mux: http.NewServeMux(), start: time.Now()}
+	s := &Server{
+		cfg: cfg, col: col, runner: runner, tmpl: tmpl, mux: http.NewServeMux(), start: time.Now(),
+		loginLimit: newLimiter(loginMaxFailures, loginLockout),
+		oidcLimit:  newLimiter(oidcMaxStarts, oidcWindow),
+	}
 
 	// /healthz is deliberately open. It reports liveness only — no filenames,
 	// no sizes — and the container's own healthcheck calls it, which is why it
@@ -156,15 +165,43 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Password sign-in is disabled: this dashboard signs in through its identity provider.", http.StatusForbidden)
 			return
 		}
+
+		// Checked before the password is even looked at, so a locked-out client
+		// gains nothing by continuing to guess.
+		client := clientKey(r)
+		if locked, left := s.loginLimit.blocked(client); locked {
+			w.WriteHeader(http.StatusTooManyRequests)
+			s.render(w, "login.html", pageData{
+				Page:  "login",
+				Error: fmt.Sprintf("Too many failed attempts. Try again in %d minutes.", int(left.Minutes())+1),
+				Next:  next,
+			})
+			return
+		}
+
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "bad form", http.StatusBadRequest)
 			return
 		}
 		if s.checkPassword(r.PostFormValue("password")) {
+			// One correct password clears the slate, so a fat-fingered evening
+			// costs nothing once you get it right.
+			s.loginLimit.succeed(client)
 			// No subject: the local login has no user, and the audit lines say
 			// so by staying exactly as they were.
 			s.issueSession(w, r.PostFormValue("remember") != "", "")
 			http.Redirect(w, r, safeNext(r.PostFormValue("next")), http.StatusSeeOther)
+			return
+		}
+
+		if s.loginLimit.fail(client) {
+			log.Printf("login: %s locked out for %s after %d failed attempts", client, loginLockout, loginMaxFailures)
+			w.WriteHeader(http.StatusTooManyRequests)
+			s.render(w, "login.html", pageData{
+				Page:  "login",
+				Error: fmt.Sprintf("Too many failed attempts. Try again in %d minutes.", int(loginLockout.Minutes())),
+				Next:  next,
+			})
 			return
 		}
 		w.WriteHeader(http.StatusUnauthorized)

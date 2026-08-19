@@ -63,7 +63,9 @@ TZ=Europe/Berlin
 
 > **Anyone who can reach this machine can try these passwords.** Use real ones,
 > not `test123`. Keep both ports on your home network — don't forward them
-> through your router to the internet.
+> through your router to the internet. Five wrong guesses in a row lock that
+> device out of the web page for fifteen minutes; restarting the container
+> clears it if you lock yourself out.
 
 Now start it:
 
