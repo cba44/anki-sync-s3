@@ -59,12 +59,13 @@ jobs:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.repository }}
-          NAME: ${{ github.event.repository.name }}
         run: |
           set -euo pipefail
           owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
           repo_lower=$(echo "$REPO" | tr '[:upper:]' '[:lower:]')
-          name_lower=$(echo "$NAME" | tr '[:upper:]' '[:lower:]')
+          # From github.repository, which every event carries; the repository
+          # object does not exist on some of them.
+          name_lower="${repo_lower##*/}"
           base="ghcr.io/${owner}/anki-sync-server:latest"
 
           # The base image says which Anki it holds, so the tag, the label and
