@@ -3,7 +3,7 @@
 # Build it first with docker-compose.dev.yml (or pull it from your registry).
 services:
   anki-sync:
-    image: anki-sync-s3:latest
+    image: ghcr.io/cba44/anki-sync-s3:latest
     container_name: anki-sync
     restart: unless-stopped
     env_file: .env

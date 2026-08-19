@@ -34,7 +34,7 @@ this:
 ```yaml
 services:
   anki-sync:
-    image: ghcr.io/cba44/anki-sync:latest
+    image: ghcr.io/cba44/anki-sync-s3:latest
     container_name: anki-sync
     restart: unless-stopped
     env_file: .env
