@@ -16,10 +16,11 @@ part of this project:
   Copyright (C) Ankitects Pty Ltd and contributors
   Licensed under the GNU Affero General Public License, version 3 or later
 
-The images obtain that binary from the unofficial build published at
-docker.io/afrima/anki-sync-server (https://github.com/mathieu-keller/anki-sync-server),
-which compiles it from the Anki source above. Its complete corresponding source
-is available from the Anki repository.
+That binary is compiled from the Anki source above by
+https://github.com/cba44/anki-sync-server and published as
+ghcr.io/cba44/anki-sync-server. The Anki version it was built from is recorded
+in each image's org.opencontainers.image.version label; the complete
+corresponding source is the Anki repository at that tag.
 
 The dashboard in this repository is a separate program that supervises and
 displays information about that binary; it does not link against it.

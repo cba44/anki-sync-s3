@@ -3,10 +3,10 @@
 # duplicates the builder stage below — keep the two identical, or the images
 # stop shipping the same binary. tests/image-parity.sh checks that.
 
-# Unpinned on purpose: :latest tracks upstream Anki and the daily workflow
-# rebuilds when it moves, so the same commit will not always build the same
-# image.
-FROM afrima/anki-sync-server:latest AS syncsrv
+# Our own build of the sync server, from cba44/anki-sync-server. Unpinned, so
+# the same commit will not always produce the same image; the daily workflow
+# rebuilds when it moves.
+FROM ghcr.io/cba44/anki-sync-server:latest AS syncsrv
 
 # CGO off: no libc dependency, so the identical binary runs on both bases.
 FROM golang:1.26-alpine AS build
@@ -45,7 +45,7 @@ ENV ANKI_SERVER_VERSION=${ANKI_SERVER_VERSION} \
 
 # How the daily workflow tells whether upstream has moved, without repo state.
 ARG BASE_DIGEST=unknown
-LABEL org.opencontainers.image.base.name="docker.io/afrima/anki-sync-server:latest" \
+LABEL org.opencontainers.image.base.name="ghcr.io/cba44/anki-sync-server:latest" \
       org.opencontainers.image.base.digest="${BASE_DIGEST}"
 
 VOLUME ["/data", "/backups"]

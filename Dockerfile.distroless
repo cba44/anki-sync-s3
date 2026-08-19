@@ -6,9 +6,6 @@
 # first-class target with the identical binary, and its builder stage is
 # duplicated below. Keep the two identical; tests/image-parity.sh checks that.
 
-# Unpinned, as in Dockerfile.
-FROM afrima/anki-sync-server:latest AS syncsrv
-
 FROM golang:1.26-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -21,9 +18,8 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/dashboard ./cmd/da
 FROM alpine:3.20 AS tz
 RUN apk add --no-cache tzdata
 
-# The sync server's own distroless image, so its binary is never copied between
-# images. Both FROM lines resolve :latest in one build and cannot disagree.
-FROM afrima/anki-sync-server:latest
+# The sync server's own image, so its binary is never copied between images.
+FROM ghcr.io/cba44/anki-sync-server:latest
 
 COPY --from=tz /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --from=build /out/dashboard /usr/local/bin/dashboard
@@ -50,7 +46,7 @@ ENV ANKI_SERVER_VERSION=${ANKI_SERVER_VERSION} \
     TZ=UTC
 
 ARG BASE_DIGEST=unknown
-LABEL org.opencontainers.image.base.name="docker.io/afrima/anki-sync-server:latest" \
+LABEL org.opencontainers.image.base.name="ghcr.io/cba44/anki-sync-server:latest" \
       org.opencontainers.image.base.digest="${BASE_DIGEST}"
 
 VOLUME ["/data", "/backups"]

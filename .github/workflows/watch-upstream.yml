@@ -1,13 +1,13 @@
-# Rebuild when afrima/anki-sync-server moves.
+# Rebuild when the sync server image moves.
 #
-# The Dockerfiles follow :latest, so a rebuild is the whole update. Whether one
-# is needed is read from the published image itself: every build stamps the base
-# digest it used as an OCI label, and this compares that with upstream's.
+# cba44/anki-sync-server checks Anki at midnight; this runs at 03:00 so that
+# build has finished. Nothing is wired between the repositories, so a build that
+# overruns three hours means these images ship a day late.
 name: Watch upstream image
 
 on:
   schedule:
-    - cron: '0 0 * * *'
+    - cron: '0 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -31,39 +31,39 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Compare upstream against what was last published
+      - name: Compare the sync server image with what was last published
         id: check
+        env:
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          upstream=afrima/anki-sync-server
-          published="ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]'):latest"
+          owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
+          upstream="ghcr.io/${owner}/anki-sync-server:latest"
+          published="ghcr.io/$(echo "$REPO" | tr '[:upper:]' '[:lower:]'):latest"
 
-          tags_json=$(curl -fsS --max-time 30 \
-            "https://hub.docker.com/v2/repositories/${upstream}/tags?page_size=100&ordering=last_updated")
-          upstream_digest=$(echo "$tags_json" | jq -r '.results[] | select(.name=="latest") | .digest')
-          # Release candidates live under their own tags; never follow one.
-          upstream_version=$(echo "$tags_json" | jq -r --arg d "$upstream_digest" \
-            '.results[] | select(.digest==$d) | .name' | grep -vE '^latest$|rc' | head -1)
+          upstream_digest=$(docker buildx imagetools inspect "$upstream" --format '{{json .Manifest}}' | jq -r '.digest')
+          upstream_version=$(docker buildx imagetools inspect "$upstream" --format '{{json .Image}}' \
+            | jq -r '[.. | objects | select(has("config")) | .config.Labels // {} | .["org.opencontainers.image.version"] // empty] | first // empty')
 
           if [ -z "$upstream_digest" ]; then
-            echo "::error::Could not read a digest for ${upstream}:latest"
+            echo "::error::Could not read a digest for ${upstream}"
             exit 1
           fi
 
           # Nothing published yet fails here, which reads as "needs building".
           built_digest=$(docker buildx imagetools inspect "$published" --format '{{json .Image}}' 2>/dev/null \
-            | jq -r '[.. | objects | select(has("config")) | .config.Labels // {}
-                      | .["org.opencontainers.image.base.digest"] // empty] | first // empty' 2>/dev/null || true)
+            | jq -r '[.. | objects | select(has("config")) | .config.Labels // {} | .["org.opencontainers.image.base.digest"] // empty] | first // empty' 2>/dev/null || true)
 
-          echo "upstream : $upstream_version $upstream_digest"
-          echo "published: ${built_digest:-<nothing published yet>}"
+          echo "sync server: ${upstream_version:-unknown} $upstream_digest"
+          echo "published  : ${built_digest:-<nothing published yet>}"
 
           if [ "$built_digest" = "$upstream_digest" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Published images already carry ${upstream_version}; nothing to build."
+            echo "::notice::Already carrying ${upstream_version:-this build}; nothing to do."
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::Upstream is at ${upstream_version} (${upstream_digest}); rebuilding."
+            echo "::notice::Sync server moved to ${upstream_version:-a new build}; rebuilding."
           fi
 
   # Called rather than left to a push: a push made with GITHUB_TOKEN does not

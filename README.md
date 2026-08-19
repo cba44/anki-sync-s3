@@ -57,16 +57,18 @@ on a push:** it is triggered by hand, or by the watcher below.
 
 ### Following the base image
 
-`.github/workflows/watch-upstream.yml` runs daily. Since the Dockerfiles follow
-`:latest`, there is nothing in the repo to bump — a rebuild *is* the update. The
+`.github/workflows/watch-upstream.yml` runs at 03:00 UTC, after the sync server
+repository has checked Anki at midnight. Since the Dockerfiles follow `:latest`,
+there is nothing in the repo to bump — a rebuild *is* the update. The
 only question is whether one is needed, and that answer lives in the images
 themselves: each build stamps the base digest it used as
 `org.opencontainers.image.base.digest`, and the watcher reads that label back
 off the published `:latest` and compares it with upstream's current digest.
 Different, or nothing published yet, means build. No repo state, no bot commits.
 
-Release candidates live under separate `*-rc` tags, so following `latest` never
-picks one up.
+Nothing is wired between the two repositories, so there is no token to keep
+alive; the cost is that a sync server build overrunning three hours means these
+images ship a day late.
 
 If you would rather approve each upgrade, remove the `schedule:` trigger — the
 build workflow is manual anyway, so nothing else changes.
@@ -372,9 +374,10 @@ file in `SYNC_BASE` survives every rejected restore.
 
 ## Upgrading the sync server
 
-Nothing to edit: both images build `FROM afrima/anki-sync-server:latest`, so
-every build picks up whatever upstream has published, and the daily workflow
-rebuilds when that moves. Upgrading is a rebuild.
+Nothing to edit: both images build `FROM ghcr.io/cba44/anki-sync-server:latest`,
+which [that repository](https://github.com/cba44/anki-sync-server) compiles from
+Anki source when Anki releases. The daily workflow here rebuilds when it moves,
+so upgrading is a rebuild.
 
 The trade, taken deliberately: **the same commit does not always produce the
 same image.** Build today and in a month and the sync protocol version inside

@@ -20,8 +20,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Nothing is published until this passes. It matters most for the daily
-  # upstream rebuild, which nobody is watching when it runs.
+  # The gate. It matters most for the daily rebuild, which nobody is watching.
   test:
     runs-on: ubuntu-latest
     steps:
@@ -32,71 +31,60 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test ./internal/...
-      # amd64 only: these run against the image, and an emulated arm64 build
-      # here would double the wait to test the same binary.
       - run: bash tests/rejection-suite.sh
       - run: bash tests/image-parity.sh
 
-  build:
-    needs: test
+  meta:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - variant: alpine
-            dockerfile: Dockerfile
-            suffix: ''
-          - variant: distroless
-            dockerfile: Dockerfile.distroless
-            suffix: '-distroless'
-
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      base_digest: ${{ steps.resolve.outputs.base_digest }}
+      ghcr: ${{ steps.resolve.outputs.ghcr }}
+      hub_image: ${{ steps.resolve.outputs.hub_image }}
+      dockerhub: ${{ steps.resolve.outputs.dockerhub }}
+      short_sha: ${{ steps.resolve.outputs.short_sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve the upstream version and tags
-        id: meta
+      - name: Resolve the sync server version and the tags
+        id: resolve
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
+          NAME: ${{ github.event.repository.name }}
         run: |
           set -euo pipefail
+          owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
+          repo_lower=$(echo "$REPO" | tr '[:upper:]' '[:lower:]')
+          name_lower=$(echo "$NAME" | tr '[:upper:]' '[:lower:]')
+          base="ghcr.io/${owner}/anki-sync-server:latest"
 
-          # Registries reject uppercase, and GitHub owners may contain it.
-          repo_lower=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          name_lower=$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')
+          # The base image says which Anki it holds, so the tag, the label and
+          # the System page cannot disagree.
+          version=$(docker buildx imagetools inspect "$base" --format '{{json .Image}}' \
+            | jq -r '[.. | objects | select(has("config")) | .config.Labels // {} | .["org.opencontainers.image.version"] // empty] | first // empty')
+          base_digest=$(docker buildx imagetools inspect "$base" --format '{{json .Manifest}}' | jq -r '.digest')
 
-          # The base image is unpinned, so the version is whatever :latest
-          # resolves to now. Reading it here keeps the tag, the label and the
-          # System page describing the same image.
-          tags_json=$(curl -fsS --max-time 30 \
-            "https://hub.docker.com/v2/repositories/afrima/anki-sync-server/tags?page_size=100&ordering=last_updated")
-          base_digest=$(echo "$tags_json" | jq -r '.results[] | select(.name=="latest") | .digest')
-          version=$(echo "$tags_json" | jq -r --arg d "$base_digest" \
-            '.results[] | select(.digest==$d) | .name' | grep -vE '^latest$|rc' | head -1)
-
-          if [ -z "$base_digest" ] || [ -z "$version" ]; then
-            echo "::error::Could not resolve afrima/anki-sync-server:latest to a version and digest"
+          if [ -z "$version" ] || [ -z "$base_digest" ]; then
+            echo "::error::Could not read a version and digest from ${base}"
             exit 1
           fi
-          echo "building against ${version} (${base_digest})"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "base_digest=$base_digest" >> "$GITHUB_OUTPUT"
+          echo "building against anki-sync-server ${version} (${base_digest})"
 
-          short_sha=$(git rev-parse --short HEAD)
-          suffix='${{ matrix.suffix }}'
-
-          # :latest and :<version> move with each publish; the sha tag never
-          # does, so a deployment can pin one build and roll back to it.
           {
-            echo "tags<<EOF"
-            for prefix in "ghcr.io/${repo_lower}" ${DOCKERHUB_USERNAME:+"docker.io/${DOCKERHUB_USERNAME}/${name_lower}"}; do
-              echo "${prefix}:latest${suffix}"
-              echo "${prefix}:${version}${suffix}"
-              echo "${prefix}:${version}-${short_sha}${suffix}"
-            done
-            echo "EOF"
+            echo "version=$version"
+            echo "base_digest=$base_digest"
+            echo "ghcr=ghcr.io/${repo_lower}"
+            echo "hub_image=docker.io/${DOCKERHUB_USERNAME}/${name_lower}"
+            echo "short_sha=$(git rev-parse --short HEAD)"
           } >> "$GITHUB_OUTPUT"
 
           # Without the secrets the run publishes to GHCR rather than failing.
@@ -104,49 +92,129 @@ jobs:
             echo "dockerhub=true" >> "$GITHUB_OUTPUT"
           else
             echo "dockerhub=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::DOCKERHUB_USERNAME is not set — publishing to GHCR only."
+            echo "::notice::DOCKERHUB_USERNAME is not set, publishing to GHCR only."
           fi
 
-      # arm64 is emulated, so this job is slow; the layer cache below helps.
-      - uses: docker/setup-qemu-action@v3
+  # One runner per architecture: emulating arm64 cost twenty minutes a publish.
+  build:
+    needs: [test, meta]
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [alpine, distroless]
+        platform: [linux/amd64, linux/arm64]
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+          - variant: alpine
+            dockerfile: Dockerfile
+          - variant: distroless
+            dockerfile: Dockerfile.distroless
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
         with:
-          platforms: arm64
+          ref: ${{ inputs.ref || github.sha }}
       - uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # By digest, tagged after both finish, so an index is never published
+      # with one architecture missing.
+      - name: Build ${{ matrix.variant }} for ${{ matrix.platform }}
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            ANKI_SERVER_VERSION=${{ needs.meta.outputs.version }}
+            BASE_DIGEST=${{ needs.meta.outputs.base_digest }}
+          outputs: type=image,name=${{ needs.meta.outputs.ghcr }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}-${{ matrix.arch }}
+
+      - name: Export digest
+        run: |
+          mkdir -p "${{ runner.temp }}/digests"
+          digest="${{ steps.build.outputs.digest }}"
+          touch "${{ runner.temp }}/digests/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.variant }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          retention-days: 1
+
+  merge:
+    needs: [meta, build]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Alpine is the default image, so it owns the unsuffixed tags.
+          - variant: alpine
+            suffix: ""
+          - variant: distroless
+            suffix: "-distroless"
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-${{ matrix.variant }}-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Log in to Docker Hub
-        if: steps.meta.outputs.dockerhub == 'true'
+        if: needs.meta.outputs.dockerhub == 'true'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push ${{ matrix.variant }}
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          build-args: |
-            ANKI_SERVER_VERSION=${{ steps.meta.outputs.version }}
-            BASE_DIGEST=${{ steps.meta.outputs.base_digest }}
-          cache-from: type=gha,scope=${{ matrix.variant }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}
-
-      - name: Summary
+      # The sha tag never moves, so a deployment can pin one build.
+      - name: Tag ${{ matrix.variant }}
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          GHCR: ${{ needs.meta.outputs.ghcr }}
+          HUB: ${{ needs.meta.outputs.hub_image }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          SHORT_SHA: ${{ needs.meta.outputs.short_sha }}
+          SUFFIX: ${{ matrix.suffix }}
+          WITH_HUB: ${{ needs.meta.outputs.dockerhub }}
+          VARIANT: ${{ matrix.variant }}
         run: |
+          set -euo pipefail
+          prefixes="$GHCR"
+          if [ "$WITH_HUB" = "true" ]; then prefixes="$prefixes $HUB"; fi
+
+          tags=""
+          for prefix in $prefixes; do
+            tags="$tags -t ${prefix}:latest${SUFFIX}"
+            tags="$tags -t ${prefix}:${VERSION}${SUFFIX}"
+            tags="$tags -t ${prefix}:${VERSION}-${SHORT_SHA}${SUFFIX}"
+          done
+
+          docker buildx imagetools create $tags $(printf "${GHCR}@sha256:%s " *)
+
           {
-            echo "### ${{ matrix.variant }} — anki-sync-server ${{ steps.meta.outputs.version }}"
-            echo "base: \`${{ steps.meta.outputs.base_digest }}\`"
-            echo '```'
-            echo "${{ steps.meta.outputs.tags }}"
-            echo '```'
+            echo "### ${VARIANT} - anki-sync-server ${VERSION}"
+            for prefix in $prefixes; do
+              echo "${prefix}:latest${SUFFIX}"
+              echo "${prefix}:${VERSION}${SUFFIX}"
+              echo "${prefix}:${VERSION}-${SHORT_SHA}${SUFFIX}"
+            done
           } >> "$GITHUB_STEP_SUMMARY"
