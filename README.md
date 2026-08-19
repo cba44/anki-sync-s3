@@ -300,6 +300,12 @@ it, which is why it carries no credential.
   itself. On success it compares the returned ETag against the file's MD5. A
   failed upload warns and keeps the local archive; it never fails the backup run.
 
+Collections are snapshotted with SQLite's `VACUUM INTO` before archiving, so a
+backup taken mid-sync holds a consistent database rather than a `.anki2` and a
+`-wal` read moments apart. The `-wal` and `-shm` files are not archived at all:
+a checkpointed copy does not need them. A database that cannot be snapshotted is
+copied as-is with a warning, because an imperfect backup beats none.
+
 Archives are named `anki-backup-<origin>-<timestamp>.tar.gz`, where origin is
 `manual` or `scheduled` — the filename is the only record of where an archive
 came from, and it is what the dashboard's Kind column reads. Archives written

@@ -27,6 +27,7 @@ type Runner struct {
 }
 
 func NewRunner(cfg Config, spec string, loc *time.Location, logf func(string, ...any)) *Runner {
+	cfg.Logf = logf
 	return &Runner{
 		cfg:    cfg,
 		spec:   spec,

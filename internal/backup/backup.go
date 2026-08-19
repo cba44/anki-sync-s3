@@ -46,6 +46,17 @@ type Config struct {
 	SyncBase  string
 	BackupDir string
 	KeepDays  int
+
+	// Logf reports things worth knowing that are not failures — a database that
+	// could not be snapshotted, say. Optional: nil means say nothing.
+	Logf func(string, ...any)
+}
+
+func (c Config) logf() func(string, ...any) {
+	if c.Logf == nil {
+		return func(string, ...any) {}
+	}
+	return c.Logf
 }
 
 // IsInternal reports whether a directory entry is one of ours rather than sync
@@ -80,7 +91,15 @@ func Create(cfg Config, origin string) (string, error) {
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName) // no-op once renamed
 
-	if err := writeArchive(tmp, cfg.SyncBase); err != nil {
+	// Consistent copies of the live databases, taken before the walk so the
+	// archive cannot contain a database and a WAL that disagree.
+	snaps, err := snapshotDatabases(cfg.SyncBase, cfg.logf())
+	if err != nil {
+		return "", err
+	}
+	defer snaps.cleanup()
+
+	if err := writeArchive(tmp, cfg.SyncBase, snaps); err != nil {
 		tmp.Close()
 		return "", err
 	}
@@ -132,7 +151,7 @@ func Origin(name string) string {
 	return word
 }
 
-func writeArchive(w io.Writer, root string) error {
+func writeArchive(w io.Writer, root string, snaps *snapshots) error {
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
 
@@ -158,10 +177,29 @@ func writeArchive(w io.Writer, root string) error {
 			return nil
 		}
 
+		// A live SQLite database is archived from its consistent snapshot
+		// instead, and its -wal/-shm are skipped: see snapshot.go.
+		source := path
+		if !info.IsDir() {
+			var skip bool
+			if source, skip = snaps.pathFor(path); skip {
+				return nil
+			}
+			if source != path {
+				st, err := os.Stat(source)
+				if err != nil {
+					return err
+				}
+				info = st
+			}
+		}
+
 		h, err := tar.FileInfoHeader(info, "")
 		if err != nil {
 			return err
 		}
+		// Named for the live file even when the bytes come from a snapshot, so
+		// a restore puts it back where it belongs.
 		h.Name = filepath.ToSlash(rel)
 		if info.IsDir() {
 			h.Name += "/"
@@ -173,7 +211,7 @@ func writeArchive(w io.Writer, root string) error {
 			return nil
 		}
 
-		f, err := os.Open(path)
+		f, err := os.Open(source)
 		if err != nil {
 			// A file that vanished mid-walk (a WAL being checkpointed, say) is
 			// not a reason to fail the whole backup.
