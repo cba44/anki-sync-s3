@@ -156,6 +156,13 @@ dashboard stop at the first number that is not set, so leave no gaps — and do
 not include an empty `SYNC_USER2=`, which the sync server rejects outright as a
 malformed `user:pass`.
 
+**Any setting can come from a file instead.** `DASHBOARD_PASSWORD_FILE=/run/secrets/dash`
+is read at startup and becomes `DASHBOARD_PASSWORD`, so secrets stay out of
+`docker inspect` and process listings. A trailing newline is stripped, since
+that is what `echo secret > file` leaves. Setting both forms of the same name is
+fatal — one would be silently ignored. This works for every variable, including
+`SYNC_USER1`, which the sync server itself has no file support for.
+
 `TZ` takes any tz database name — `Europe/Athens`, `Asia/Kolkata`. It sets the
 container clock, so backups fire at local times and log timestamps read local.
 

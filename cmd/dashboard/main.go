@@ -31,6 +31,7 @@ import (
 	"anki-sync/internal/backup"
 	"anki-sync/internal/collect"
 	"anki-sync/internal/config"
+	"anki-sync/internal/envfile"
 	"anki-sync/internal/supervise"
 	"anki-sync/internal/web"
 )
@@ -55,6 +56,12 @@ func main() {
 	healthcheck := flag.Bool("healthcheck", false, "probe a running instance and exit non-zero if unhealthy")
 	runBackup := flag.Bool("backup", false, "run one backup, prune and offsite upload, then exit")
 	flag.Parse()
+
+	// Before anything reads the environment: any FOO_FILE becomes FOO, so a
+	// secret can come from a mounted file rather than from docker inspect.
+	if err := envfile.Expand(); err != nil {
+		log.Fatalf("config: %v", err)
+	}
 
 	cfg, err := config.FromEnv()
 	if err != nil {

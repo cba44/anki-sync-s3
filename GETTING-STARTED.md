@@ -67,6 +67,22 @@ TZ=Europe/Berlin
 > device out of the web page for fifteen minutes; restarting the container
 > clears it if you lock yourself out.
 
+**Rather not put passwords in a file that other programs can read?** Any setting
+can be read from its own file instead. Write the password into
+`./secrets/dashboard`, mount it, and use `DASHBOARD_PASSWORD_FILE` in place of
+`DASHBOARD_PASSWORD`:
+
+```yaml
+    volumes:
+      - ./secrets:/run/secrets:ro
+```
+```bash
+DASHBOARD_PASSWORD_FILE=/run/secrets/dashboard
+```
+
+It works for any of them — `SYNC_USER1_FILE`, `AWS_SECRET_ACCESS_KEY_FILE`, and
+so on. Don't set both forms of the same setting; the server stops and says so.
+
 Now start it:
 
 ```bash
