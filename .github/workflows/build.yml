@@ -20,7 +20,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Nothing is published until this passes. It matters most for the daily
+  # upstream rebuild, which nobody is watching when it runs.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./internal/...
+      # amd64 only: these run against the image, and an emulated arm64 build
+      # here would double the wait to test the same binary.
+      - run: bash tests/rejection-suite.sh
+      - run: bash tests/image-parity.sh
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
