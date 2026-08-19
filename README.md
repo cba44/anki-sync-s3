@@ -414,6 +414,7 @@ internal/s3/            # SigV4 signing and the offsite upload
 internal/config/        # the environment, read once at startup
 tests/                  # rejection suite, S3 signer test, image parity, helpers
 ```
+
 ## Licence
 
 AGPL-3.0-or-later — see [LICENSE](LICENSE).

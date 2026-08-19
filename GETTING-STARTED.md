@@ -189,6 +189,7 @@ BACKUP_KEEP_DAYS=14
 Backups are safe to take while someone is syncing: the collection is copied
 through the database itself rather than grabbed as a file, so the copy is never
 caught half-written.
+
 **Keeping a copy off the machine:** press **Download** next to any backup. This
 matters more than it sounds — a backup on the same disk as the original doesn't
 help if that disk dies.
