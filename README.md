@@ -26,7 +26,7 @@ binary** — `tests/image-parity.sh` asserts that by comparing checksums.
 |---|---|---|
 | Build | `docker build .` | `docker build -f Dockerfile.distroless .` |
 | Base | `alpine:3.20` | the sync server's own distroless image |
-| Size | 64 MB | 56.3 MB |
+| Size | larger | smaller |
 | Shell | yes — `docker exec sh` works | none at all |
 | Choose when | you want to poke around inside the container | you want the smallest attack surface |
 

@@ -24,7 +24,7 @@ FROM ghcr.io/cba44/anki-sync-server:latest
 COPY --from=tz /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --from=build /out/dashboard /usr/local/bin/dashboard
 # The sync server stays at /, where the base put it: copying it to
-# /usr/local/bin as the Alpine image does would add a second 35 MB copy.
+# /usr/local/bin as the Alpine image does would add a second copy of it.
 # supervise.Find looks in both places.
 
 # The base runs as 65532, which cannot create /data on a fresh volume, write the

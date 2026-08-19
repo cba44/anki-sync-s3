@@ -12,7 +12,6 @@ You need:
   software; if you don't have it, install [Docker
   Desktop](https://www.docker.com/products/docker-desktop/) (Windows, Mac) or
   Docker Engine (Linux), and make sure it's running.
-- **Ten minutes.**
 
 Everything below is typed into a terminal — Command Prompt or PowerShell on
 Windows, Terminal on Mac and Linux.

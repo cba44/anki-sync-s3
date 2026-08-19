@@ -73,3 +73,26 @@ jobs:
     if: needs.check.outputs.changed == 'true'
     uses: ./.github/workflows/build.yml
     secrets: inherit
+
+  # Public repositories lose their cron after 60 days without a commit, and Anki
+  # has gone quiet for longer than that four times since 2024 — the watcher would
+  # switch itself off exactly when nothing is being published.
+  keepalive:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Commit if the repository has been quiet
+        run: |
+          set -euo pipefail
+          age=$(( ( $(date +%s) - $(git log -1 --format=%ct) ) / 86400 ))
+          echo "last commit: ${age} days ago"
+          if [ "$age" -lt 50 ]; then
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit --allow-empty -m 'Keep scheduled workflows enabled'
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+          echo "::notice::Pushed a keepalive commit after ${age} quiet days"

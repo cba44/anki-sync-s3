@@ -95,7 +95,7 @@ jobs:
             echo "::notice::DOCKERHUB_USERNAME is not set, publishing to GHCR only."
           fi
 
-  # One runner per architecture: emulating arm64 cost twenty minutes a publish.
+  # One runner per architecture, so arm64 is built rather than emulated.
   build:
     needs: [test, meta]
     strategy:
@@ -218,3 +218,28 @@ jobs:
               echo "${prefix}:${VERSION}-${SHORT_SHA}${SUFFIX}"
             done
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # So no document claims a version the images no longer contain.
+  docs:
+    needs: [meta, merge]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Write the published version into the docs
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/set-anki-version.py "$VERSION"
+          if git diff --quiet; then
+            echo "::notice::Docs already name ${VERSION}"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am "Document anki-sync-server ${VERSION}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
