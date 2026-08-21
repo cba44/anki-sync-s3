@@ -105,6 +105,12 @@ type pageData struct {
 	// bucket, so the confirmation can show exactly which key is at stake.
 	Offsite     bool
 	OffsiteBase string
+
+	// OffsiteProblems is what the bucket still owes: archives that never got
+	// there, and copies that outlived the archive they belonged to. Neither
+	// fails a backup, so without this the only trace is a line in a log that
+	// nobody opens until something has already gone wrong twice.
+	OffsiteProblems []backup.OffsiteProblem
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
@@ -116,6 +122,7 @@ func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
 	data.OIDCLabel = s.cfg.OIDCButtonLabel
 	data.Offsite = s.runner.OffsiteEnabled()
 	data.OffsiteBase = s.runner.OffsiteBase()
+	data.OffsiteProblems = s.runner.OffsiteProblems()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.tmpl.ExecuteTemplate(w, name, data); err != nil {
 		log.Printf("render %s: %v", name, err)

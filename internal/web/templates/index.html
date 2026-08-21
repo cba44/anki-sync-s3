@@ -90,6 +90,28 @@
   {{end}}
 </div>
 
+{{if $.OffsiteProblems}}
+<div class="flash warn offsite-problems">
+  <strong>The bucket is not in the state it should be.</strong>
+  <ul>
+    {{range $.OffsiteProblems}}
+    <li>
+      {{if .Upload}}
+        <span class="kv">{{.Archive}}</span> was never copied offsite, so this
+        machine holds the only copy. Nothing retries it; deleting the archive
+        clears this.
+      {{else}}
+        <span class="kv">{{$.OffsiteBase}}/{{.Archive}}</span> is still in the
+        bucket after the local archive went. Nothing lists it and nothing will
+        offer to remove it again.
+      {{end}}
+      <span class="muted">{{.Since}} &nbsp;·&nbsp; {{.Err}}</span>
+    </li>
+    {{end}}
+  </ul>
+</div>
+{{end}}
+
 <div class="eyebrow">Backups</div>
 <div class="card">
   {{if .ActionsEnabled}}

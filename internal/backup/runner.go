@@ -25,6 +25,9 @@ type Runner struct {
 	mu      sync.Mutex // one backup at a time: the schedule and the button share this
 	cron    *cron.Cron
 	entryID cron.EntryID
+
+	// What the bucket still owes, carrying its own lock. See offsite.go.
+	offsite offsiteState
 }
 
 func NewRunner(cfg Config, spec string, loc *time.Location, logf func(string, ...any)) *Runner {
@@ -78,7 +81,9 @@ func (r *Runner) NextRun() time.Time {
 // RunOnce creates a backup, prunes, and uploads offsite if configured. The
 // offsite step never fails the run: the archive is already on disk and
 // retention still has to happen, so an outage at the provider must not cost a
-// local backup.
+// local backup. It is recorded instead, and the dashboard says so for as long
+// as it stays true — a warning in a log nobody has reason to open is not the
+// same as being told.
 //
 // origin ("manual", "scheduled") shapes the filename, so it must stay a plain
 // word. actor names whoever pressed the button and appears only in the log —
@@ -110,8 +115,10 @@ func (r *Runner) RunOnce(origin, actor string) (string, error) {
 		key, err := s3.Upload(r.client, r.s3cfg, r.cfg.BackupDir+"/"+name, name)
 		if err != nil {
 			r.logf("WARNING: offsite upload failed; %s is local only: %v", name, err)
+			r.offsite.record(OffsiteUpload, name, err)
 		} else {
 			r.logf("uploaded to s3://%s/%s", r.s3cfg.Bucket, key)
+			r.offsite.clear(name)
 		}
 	}
 	return name, nil
@@ -129,7 +136,9 @@ func (r *Runner) RunOnce(origin, actor string) (string, error) {
 // Nothing here fails the run. The local archives are already gone and the new
 // one is already written; an outage at the provider must not turn a successful
 // backup into a failed one. What it leaves behind is an orphaned object, which
-// the log names so it can be removed by hand.
+// the log names so it can be removed by hand — and which stays outstanding on
+// the dashboard until it is, because no later run will revisit a key whose
+// local archive is gone.
 func (r *Runner) pruneOffsite(names []string) string {
 	if !r.s3cfg.Enabled() {
 		return ""
@@ -142,8 +151,13 @@ func (r *Runner) pruneOffsite(names []string) string {
 			failed++
 			r.logf("WARNING: could not remove the offsite copy of %s; %s remains: %v",
 				name, r.OffsiteKey(name), err)
+			// The local archive is already gone, so nothing will offer to
+			// remove this again and no later run will clear it. It stays
+			// outstanding until the key is removed by hand.
+			r.offsite.record(OffsiteDelete, name, err)
 		case existed:
 			deleted++
+			r.offsite.clear(name)
 		}
 		// Absent is neither: an archive that predates the bucket, or one a
 		// lifecycle rule already retired, is exactly the state being aimed at.
@@ -190,5 +204,14 @@ func (r *Runner) OffsiteKey(name string) string {
 // running backup is writing, and waiting out a half-hour upload to remove an
 // unrelated key would hang the request for no gain.
 func (r *Runner) DeleteOffsite(name string) (bool, error) {
-	return s3.Delete(r.client, r.s3cfg, name)
+	existed, err := s3.Delete(r.client, r.s3cfg, name)
+	if err != nil {
+		// Same orphan the prune can leave, arrived at from the dashboard
+		// instead: the caller has already removed the local file, so this is
+		// now the only copy and nothing else will mention it.
+		r.offsite.record(OffsiteDelete, name, err)
+	} else {
+		r.offsite.clear(name)
+	}
+	return existed, err
 }

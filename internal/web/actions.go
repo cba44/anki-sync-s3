@@ -157,6 +157,12 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		s.done(w, r, "error", "Delete failed: %v", err)
 		return
 	}
+	// Whatever the bucket owed for this archive, it no longer owes: an upload
+	// that never happened stops mattering once the file it would have copied is
+	// gone. Cleared before the delete below, which records a fresh problem of
+	// its own if the bucket refuses.
+	s.runner.ForgetOffsite(name)
+
 	if !offsite {
 		s.audit(r, "delete %s", name)
 		s.done(w, r, "ok", "Deleted %s.", name)

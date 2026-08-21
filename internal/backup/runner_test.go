@@ -237,3 +237,133 @@ func TestOffsiteKeyMatchesWhatIsActuallyDeleted(t *testing.T) {
 		}
 	}
 }
+
+// A failed upload is not a failed run, but it is a state the dashboard has to
+// be able to show: the archive exists in one place only, and nothing retries.
+func TestAFailedUploadStaysOutstanding(t *testing.T) {
+	bucket := newFakeBucket(t)
+	useBucket(t, bucket.URL)
+	// A closed server is an outage: nothing answers, which is what the run has
+	// to survive.
+	bucket.Close()
+	r, _, _ := newRunner(t, 14)
+
+	name, err := r.RunOnce(OriginScheduled, "")
+	if err != nil {
+		t.Fatalf("the backup failed over an offsite upload: %v", err)
+	}
+
+	problems := r.OffsiteProblems()
+	if len(problems) != 1 {
+		t.Fatalf("got %d outstanding problems, want 1: %+v", len(problems), problems)
+	}
+	if problems[0].Archive != name || problems[0].Kind != OffsiteUpload {
+		t.Errorf("got %+v, want an upload problem for %s", problems[0], name)
+	}
+	if problems[0].Err == "" {
+		t.Error("the problem carries no reason, which is the only part a user can act on")
+	}
+}
+
+// Nothing anywhere retries an upload, so the one thing that resolves it is the
+// archive going away: an upload that never happened stops mattering once there
+// is nothing left to upload.
+func TestDeletingTheArchiveResolvesItsUploadProblem(t *testing.T) {
+	bucket := newFakeBucket(t)
+	useBucket(t, bucket.URL)
+	r, dir, _ := newRunner(t, 14)
+
+	failed := scheduled(t, dir, 1)
+	r.offsite.record(OffsiteUpload, failed, fmt.Errorf("no route to host"))
+
+	r.ForgetOffsite(failed)
+
+	if problems := r.OffsiteProblems(); len(problems) != 0 {
+		t.Errorf("deleting %s left %+v outstanding", failed, problems)
+	}
+}
+
+// An orphan is resolved by the object going, and the dashboard's own delete is
+// the one path that can still remove a key after a refusal — so a retry that
+// gets through has to take the problem with it.
+func TestARemovedOrphanStopsBeingOutstanding(t *testing.T) {
+	bucket := newFakeBucket(t)
+	useBucket(t, bucket.URL)
+	r, _, _ := newRunner(t, 14)
+
+	orphan := "anki-2024-01-01.tar.gz"
+	bucket.objects[key(orphan)] = true
+	bucket.refuse[key(orphan)] = true
+
+	if _, err := r.DeleteOffsite(orphan); err == nil {
+		t.Fatal("the bucket was meant to refuse this")
+	}
+	if problems := r.OffsiteProblems(); len(problems) != 1 {
+		t.Fatalf("a refused delete left %d problems, want 1: %+v", len(problems), problems)
+	}
+
+	delete(bucket.refuse, key(orphan)) // the permission is fixed
+	if _, err := r.DeleteOffsite(orphan); err != nil {
+		t.Fatal(err)
+	}
+	if problems := r.OffsiteProblems(); len(problems) != 0 {
+		t.Errorf("the orphan is gone but %+v is still reported", problems)
+	}
+}
+
+// An orphan is the failure worth keeping longest: the local archive is gone, so
+// it is the only copy, it is being paid for, and no button anywhere offers to
+// remove it.
+func TestARefusedPruneDeleteStaysOutstanding(t *testing.T) {
+	bucket := newFakeBucket(t)
+	useBucket(t, bucket.URL)
+	r, dir, _ := newRunner(t, 14)
+
+	var names []string
+	for d := 20; d < 28; d++ {
+		names = append(names, scheduled(t, dir, d))
+		bucket.objects[key(names[len(names)-1])] = true
+	}
+	doomed := names[len(names)-1]
+	bucket.refuse[key(doomed)] = true
+
+	if _, err := r.RunOnce(OriginScheduled, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []OffsiteProblem
+	for _, p := range r.OffsiteProblems() {
+		if p.Kind == OffsiteDelete {
+			got = append(got, p)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d delete problems, want 1: %+v", len(got), got)
+	}
+	if got[0].Archive != doomed {
+		t.Errorf("got a delete problem for %s, want %s", got[0].Archive, doomed)
+	}
+	// The archive it names is one the dashboard no longer lists, which is
+	// exactly why it has to be reported somewhere other than that list.
+	if _, err := os.Stat(filepath.Join(dir, doomed)); err == nil {
+		t.Error("the local archive is still there, so this is not an orphan")
+	}
+}
+
+// The prune that succeeds says nothing: a bucket in the state it should be in
+// is not news, and a dashboard that reports it would train people past it.
+func TestASuccessfulRunLeavesNothingOutstanding(t *testing.T) {
+	bucket := newFakeBucket(t)
+	useBucket(t, bucket.URL)
+	r, dir, _ := newRunner(t, 14)
+	for d := 20; d < 28; d++ {
+		bucket.objects[key(scheduled(t, dir, d))] = true
+	}
+
+	if _, err := r.RunOnce(OriginScheduled, ""); err != nil {
+		t.Fatal(err)
+	}
+	if problems := r.OffsiteProblems(); len(problems) != 0 {
+		t.Errorf("a clean run reported %+v", problems)
+	}
+}

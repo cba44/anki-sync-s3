@@ -201,6 +201,14 @@ func TestDeleteReportsAnOffsiteCopyItCouldNotRemove(t *testing.T) {
 	if log := auditLog(t, cfg); !strings.Contains(log, "offsite delete FAILED") {
 		t.Errorf("the audit log does not record the failure:\n%s", log)
 	}
+
+	// The message is read once and gone, and the archive it named is no longer
+	// in the list, so the overview is the only place left that can say a
+	// paid-for object is sitting in the bucket with nothing pointing at it.
+	body := getIndex(t, s)
+	if !strings.Contains(body, "is still in the") || !strings.Contains(body, "s3://backups/anki/"+archiveName) {
+		t.Errorf("the orphan is not reported on the overview:\n%s", body)
+	}
 }
 
 // The form field is a request, not a permission: with no bucket configured it
@@ -295,4 +303,69 @@ func TestTheOffsiteChoiceIsOfferedOnlyWithABucket(t *testing.T) {
 			t.Error("the offsite choice is offered with no bucket configured")
 		}
 	})
+}
+
+// An upload that never happened costs nothing at the time: the run succeeds, the
+// archive is on disk, and the only trace is a line in a log. It is the overview
+// that has to say the machine now holds the only copy.
+func TestTheOverviewReportsAnArchiveThatNeverGotOffsite(t *testing.T) {
+	bucket := newFakeBucket(t)
+	useBucket(t, bucket.URL)
+	bucket.Close() // an outage: the upload cannot reach anything
+	cfg := &config.Config{Password: "hunter2"}
+	s := newTestServer(t, cfg)
+
+	name, err := s.runner.RunOnce("manual", "")
+	if err != nil {
+		t.Fatalf("the backup failed over the upload: %v", err)
+	}
+
+	body := getIndex(t, s)
+	if !strings.Contains(body, name) {
+		t.Errorf("the overview does not name %s:\n%s", name, body)
+	}
+	if !strings.Contains(body, "only copy") {
+		t.Error("the overview does not say the archive is local-only")
+	}
+}
+
+// Nothing retries the upload, so the warning would otherwise sit there for the
+// life of the process. Deleting the archive is what settles it: there is no
+// longer anything to copy.
+func TestDeletingTheArchiveClearsItsOffsiteWarning(t *testing.T) {
+	bucket := newFakeBucket(t)
+	useBucket(t, bucket.URL)
+	bucket.Close()
+	cfg := &config.Config{Password: "hunter2"}
+	s := newTestServer(t, cfg)
+
+	name, err := s.runner.RunOnce("manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(getIndex(t, s), "only copy") {
+		t.Fatal("no warning to clear")
+	}
+
+	postDelete(t, s, name, false)
+
+	if body := getIndex(t, s); strings.Contains(body, "only copy") {
+		t.Errorf("the warning outlived the archive it was about:\n%s", body)
+	}
+}
+
+// The bucket being in the state it should be is not news. A dashboard that
+// reported it every time would teach people to read past the one time it isn't.
+func TestAWorkingBucketAddsNothingToTheOverview(t *testing.T) {
+	bucket := newFakeBucket(t, http.StatusOK)
+	useBucket(t, bucket.URL)
+	cfg := &config.Config{Password: "hunter2"}
+	s := newTestServer(t, cfg)
+
+	if _, err := s.runner.RunOnce("manual", ""); err != nil {
+		t.Fatal(err)
+	}
+	if body := getIndex(t, s); strings.Contains(body, "not in the state it should be") {
+		t.Errorf("a clean run raised a warning:\n%s", body)
+	}
 }
