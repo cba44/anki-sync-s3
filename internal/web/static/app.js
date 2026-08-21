@@ -67,4 +67,44 @@
     });
     log.scrollTop = log.scrollHeight;
   }
+  // Restore and delete ask first. The buttons ship disabled and are enabled
+  // here, so a page without JavaScript cannot fire a destructive action with no
+  // confirmation — it shows the noscript note instead.
+  var dialog = document.getElementById('confirm');
+  if (dialog && typeof dialog.showModal === 'function') {
+    var title = document.getElementById('confirm-title');
+    var name = document.getElementById('confirm-name');
+    var body = document.getElementById('confirm-body');
+    var go = document.getElementById('confirm-go');
+    var pending = null;
+
+    var buttons = document.querySelectorAll('button[data-confirm]');
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].disabled = false;
+      buttons[i].addEventListener('click', function (e) {
+        var b = e.currentTarget;
+        var form = b.form;
+        var subject = b.getAttribute('data-confirm-name');
+        // "select" means the name is whatever the dropdown is showing.
+        if (subject === 'select' && form) {
+          var sel = form.querySelector('select[name="name"]');
+          subject = sel ? sel.value : '';
+        }
+        title.textContent = b.getAttribute('data-confirm-title');
+        name.textContent = subject;
+        body.textContent = b.getAttribute('data-confirm-body');
+        go.textContent = b.getAttribute('data-confirm');
+        pending = form;
+        dialog.showModal();
+      });
+    }
+
+    // Escape and Cancel both leave returnValue empty, so only "go" acts.
+    dialog.addEventListener('close', function () {
+      if (dialog.returnValue === 'go' && pending) {
+        pending.requestSubmit ? pending.requestSubmit() : pending.submit();
+      }
+      pending = null;
+    });
+  }
 })();

@@ -99,14 +99,17 @@
       <button class="btn create" type="submit">Create backup</button>
     </form>
     {{if .Backups}}
-    <form method="post" action="/actions/restore"
-          onsubmit="return confirm('Restore will overwrite current sync data. A pre-restore snapshot is saved automatically. Continue?');">
+    <form method="post" action="/actions/restore">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <span class="inline">
         <select name="name">
           {{range .Backups}}<option value="{{.Name}}">{{.Name}}</option>{{end}}
         </select>
-        <button class="btn neutral small" type="submit">Restore</button>
+        <button class="btn neutral small" type="button" disabled
+                data-confirm="Restore"
+                data-confirm-title="Restore this backup?"
+                data-confirm-body="This overwrites the current sync data. A pre-restore snapshot is saved first, and the container needs a restart afterwards."
+                data-confirm-name="select">Restore</button>
       </span>
     </form>
     {{end}}
@@ -120,6 +123,10 @@
       <span class="muted">.tar.gz, max {{.MaxUploadMB}} MB</span>
     </span>
   </form>
+  <noscript>
+    <p class="muted">Restore and delete need JavaScript, because they ask for
+    confirmation first. Creating and uploading backups work without it.</p>
+  </noscript>
   {{else}}
     <p class="muted">Actions are disabled because no dashboard password is set.</p>
   {{end}}
@@ -138,11 +145,14 @@
           <span class="inline" style="justify-content:flex-end;">
             <a class="btn small" href="/download?name={{.Name}}">↓ Download</a>
             {{if $.Data.ActionsEnabled}}
-            <form method="post" action="/actions/delete"
-                  onsubmit="return confirm('Delete {{.Name}}? This cannot be undone.');">
+            <form method="post" action="/actions/delete">
               <input type="hidden" name="csrf" value="{{$.CSRF}}">
               <input type="hidden" name="name" value="{{.Name}}">
-              <button class="btn delete small" type="submit">✕ Delete</button>
+              <button class="btn delete small" type="button" disabled
+                      data-confirm="Delete"
+                      data-confirm-title="Delete this backup?"
+                      data-confirm-body="This cannot be undone."
+                      data-confirm-name="{{.Name}}">✕ Delete</button>
             </form>
             {{end}}
           </span>
@@ -155,5 +165,17 @@
     <p class="muted">No backups yet. Wait for the schedule.</p>
   {{end}}
 </div>
+
+<dialog id="confirm" class="confirm">
+  <form method="dialog">
+    <h3 id="confirm-title"></h3>
+    <p class="kv" id="confirm-name"></p>
+    <p class="muted" id="confirm-body"></p>
+    <span class="inline" style="justify-content:flex-end;">
+      <button class="btn neutral" value="cancel" autofocus>Cancel</button>
+      <button class="btn delete" value="go" id="confirm-go"></button>
+    </span>
+  </form>
+</dialog>
 {{end}}
 {{template "foot" .}}
