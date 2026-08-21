@@ -114,3 +114,39 @@ func (r *Runner) RunOnce(origin, actor string) (string, error) {
 	}
 	return name, nil
 }
+
+// OffsiteEnabled reports whether a bucket is configured, so the dashboard can
+// offer the offsite copy only where there is one to offer.
+func (r *Runner) OffsiteEnabled() bool { return r.s3cfg.Enabled() }
+
+// OffsiteBase is the bucket and prefix with no archive named. The dashboard
+// builds a key per row from it rather than being handed one each, and building
+// it the same way the log does is what keeps the confirmation the user reads
+// and the line the log writes the same string.
+func (r *Runner) OffsiteBase() string {
+	base := "s3://" + r.s3cfg.Bucket
+	if r.s3cfg.Prefix != "" {
+		base += "/" + r.s3cfg.Prefix
+	}
+	return base
+}
+
+// OffsiteKey names where an archive's copy lives, in the s3://bucket/key form
+// the log already uses. The dashboard shows it on the confirmation, because
+// deleting from a bucket is worth naming the bucket for.
+func (r *Runner) OffsiteKey(name string) string {
+	return r.OffsiteBase() + "/" + name
+}
+
+// DeleteOffsite removes an archive's offsite copy, reporting whether there was
+// one. The Runner owns it because the configuration and the HTTP client live
+// here: the alternative is the dashboard reading the environment a second time,
+// which is how an upload and a delete come to disagree about the prefix.
+//
+// It deliberately does not take the backup lock. That lock serialises whole
+// backup runs against each other; a delete touches one named object that no
+// running backup is writing, and waiting out a half-hour upload to remove an
+// unrelated key would hang the request for no gain.
+func (r *Runner) DeleteOffsite(name string) (bool, error) {
+	return s3.Delete(r.client, r.s3cfg, name)
+}

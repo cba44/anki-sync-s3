@@ -140,6 +140,15 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		s.done(w, r, "error", "Invalid backup selected.")
 		return
 	}
+	// The offsite copy goes only when it was asked for. The checkbox is not
+	// rendered at all without a bucket, and this repeats the condition because
+	// a form field is a request, not a permission.
+	offsite := r.PostFormValue("offsite") == "on" && s.runner.OffsiteEnabled()
+
+	// Local first. It is the copy the dashboard lists and the one the user is
+	// looking at, so if only one of the two can go, it should be that one —
+	// and a failure here leaves the bucket untouched rather than stranding the
+	// remote half of a deletion that did not happen.
 	if err := os.Remove(filepath.Join(s.cfg.BackupDir, name)); err != nil {
 		if os.IsNotExist(err) {
 			s.done(w, r, "error", "No such backup: %s", name)
@@ -148,8 +157,31 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		s.done(w, r, "error", "Delete failed: %v", err)
 		return
 	}
+	if !offsite {
+		s.audit(r, "delete %s", name)
+		s.done(w, r, "ok", "Deleted %s.", name)
+		return
+	}
+
+	// Audited before the result is known: the local file is already gone, so
+	// this line has to be written whatever the bucket says next.
 	s.audit(r, "delete %s", name)
-	s.done(w, r, "ok", "Deleted %s.", name)
+	existed, err := s.runner.DeleteOffsite(name)
+	key := s.runner.OffsiteKey(name)
+	switch {
+	case err != nil:
+		// The archive is gone locally and the offsite copy is not, which is a
+		// state the user has to know about: it is now the only copy, and no
+		// later action will offer to remove it.
+		s.audit(r, "offsite delete FAILED %s: %v", key, err)
+		s.done(w, r, "error", "Deleted %s locally, but %s is still there: %v", name, key, err)
+	case !existed:
+		s.audit(r, "offsite delete %s: nothing there", key)
+		s.done(w, r, "ok", "Deleted %s. There was no offsite copy to delete.", name)
+	default:
+		s.audit(r, "offsite delete %s", key)
+		s.done(w, r, "ok", "Deleted %s, and its offsite copy.", name)
+	}
 }
 
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
