@@ -46,7 +46,7 @@ func (r *Runner) Start() error {
 	// syntax BACKUP_CRON has always used.
 	c := cron.New(cron.WithLocation(r.loc))
 	id, err := c.AddFunc(r.spec, func() {
-		if _, err := r.RunOnce("scheduled", ""); err != nil {
+		if _, err := r.RunOnce(OriginScheduled, ""); err != nil {
 			r.logf("scheduled backup failed: %v", err)
 		}
 	})

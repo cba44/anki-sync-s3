@@ -21,17 +21,23 @@ import (
 )
 
 const (
-	// Prefix marks archives the retention policy owns. pre-restore snapshots
-	// deliberately use a different one and are never pruned: they exist for the
-	// moment a restore turns out to be wrong, which may be discovered weeks
-	// later.
+	// Prefix marks an archive as one of ours, whatever wrote it. pre-restore
+	// snapshots deliberately use a different one: they exist for the moment a
+	// restore turns out to be wrong, which may be discovered weeks later.
+	// Neither prefix decides what retention deletes — the origin does, below.
 	Prefix           = "anki-backup-"
 	PreRestorePrefix = "pre-restore-"
 
+	// OriginScheduled names the backups retention owns. It is a constant
+	// because two distant places have to agree on the word: the schedule that
+	// writes it into a filename, and Prune, which recognises its own archives
+	// by reading it back.
+	OriginScheduled = "scheduled"
+
 	// MinKeep is the floor on retention. Pruning purely by age would, after a
-	// long idle period, delete every archive but the one just written — because
-	// they are all older than the window. The floor engages exactly when
-	// something has already gone wrong.
+	// long idle period, delete every scheduled archive but the one just
+	// written — because they are all older than the window. The floor engages
+	// exactly when something has already gone wrong.
 	MinKeep = 7
 
 	// restoreTmpPrefix names the staging and rollback directories. They live
@@ -233,8 +239,19 @@ func writeArchive(w io.Writer, root string, snaps *snapshots) error {
 	return gz.Close()
 }
 
-// Prune deletes archives older than KeepDays, always keeping the MinKeep most
-// recent whatever their age. It returns the names it removed.
+// Prune deletes scheduled archives older than KeepDays, always keeping the
+// MinKeep most recent of them whatever their age. It returns the names it
+// removed.
+//
+// Only scheduled archives are considered, so both rules are counted over them
+// alone. Everything else the directory holds — a manual backup, an uploaded
+// one, a pre-restore snapshot — is left permanently: each is a deliberate act
+// by a person, and the moment worth keeping is the one they chose, not one that
+// happened to fall on the cron. That also stops manual backups from crowding
+// out the history: taken in a burst, seven of them would otherwise fill the
+// floor by themselves and let every older scheduled archive age out, leaving
+// seven copies of a single afternoon — the very outcome MinKeep exists to
+// prevent.
 func Prune(cfg Config) ([]string, error) {
 	entries, err := os.ReadDir(cfg.BackupDir)
 	if err != nil {
@@ -247,7 +264,7 @@ func Prune(cfg Config) ([]string, error) {
 	}
 	var archives []row
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), Prefix) || !strings.HasSuffix(e.Name(), ".tar.gz") {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tar.gz") || Origin(e.Name()) != OriginScheduled {
 			continue
 		}
 		info, err := e.Info()
