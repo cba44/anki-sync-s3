@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Page}} · console</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="{{asset "style.css"}}">
 <script>
   // Applied before first paint so the page doesn't flash the wrong theme.
   // Dark is the default; only an explicit toggle switches to light.
@@ -37,7 +37,7 @@
 {{define "foot"}}
   <footer class="foot">anki-sync-console</footer>
 </div>
-<script src="/static/app.js"></script>
+<script src="{{asset "app.js"}}"></script>
 </body>
 </html>
 {{end}}

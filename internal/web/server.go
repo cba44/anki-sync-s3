@@ -31,6 +31,7 @@ type Server struct {
 	runner *backup.Runner
 	tmpl   *template.Template
 	mux    *http.ServeMux
+	static map[string]asset
 	start  time.Time
 
 	// Discovery happens on the first login rather than at boot, so these are
@@ -44,8 +45,13 @@ type Server struct {
 }
 
 func New(cfg *config.Config, col *collect.Collector, runner *backup.Runner) (*Server, error) {
+	static, err := loadAssets(assets)
+	if err != nil {
+		return nil, err
+	}
 	tmpl, err := template.New("").Funcs(template.FuncMap{
 		"lower": strings.ToLower,
+		"asset": assetURL(static),
 	}).ParseFS(assets, "templates/*.html")
 	if err != nil {
 		return nil, err
@@ -53,6 +59,7 @@ func New(cfg *config.Config, col *collect.Collector, runner *backup.Runner) (*Se
 
 	s := &Server{
 		cfg: cfg, col: col, runner: runner, tmpl: tmpl, mux: http.NewServeMux(), start: time.Now(),
+		static:     static,
 		loginLimit: newLimiter(loginMaxFailures, loginLockout),
 		oidcLimit:  newLimiter(oidcMaxStarts, oidcWindow),
 	}
@@ -65,7 +72,7 @@ func New(cfg *config.Config, col *collect.Collector, runner *backup.Runner) (*Se
 	s.mux.HandleFunc("/logout", s.handleLogout)
 	s.mux.HandleFunc("/auth/oidc/start", s.handleOIDCStart)
 	s.mux.HandleFunc("/auth/oidc/callback", s.handleOIDCCallback)
-	s.mux.Handle("/static/", http.FileServer(http.FS(assets)))
+	s.mux.HandleFunc("/static/", s.handleStatic)
 
 	s.mux.HandleFunc("/", s.requireAuth(s.handleIndex))
 	s.mux.HandleFunc("/system", s.requireAuth(s.handleSystem))

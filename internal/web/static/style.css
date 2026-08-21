@@ -104,6 +104,13 @@ tr:last-child td { border-bottom: none; }
   display: inline-block; line-height: 1.3;
 }
 .btn:hover { background: var(--blue-hi); }
+/* A disabled button has to look disabled. Restore and delete ship disabled and
+   are enabled by app.js; without this, a script that never arrived leaves a
+   button that looks live, hovers like one, and does nothing at all. */
+.btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+.btn[disabled]:hover { background: var(--blue); }
+.btn.delete[disabled]:hover { background: var(--red); }
+.btn.neutral[disabled]:hover { background: var(--neutral); }
 .btn.small { font-size: 12px; padding: 5px 10px; border-radius: 6px; }
 .btn.create { background: var(--green); }
 .btn.create:hover { background: var(--green-hi); }
