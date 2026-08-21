@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -101,7 +102,8 @@ func (r *Runner) RunOnce(origin, actor string) (string, error) {
 	if removed, err := Prune(r.cfg); err != nil {
 		r.logf("prune failed: %v", err)
 	} else if len(removed) > 0 {
-		r.logf("pruned %d archive(s) older than %d days: %v", len(removed), r.cfg.KeepDays, removed)
+		r.logf("pruned %d archive(s) older than %d days: %v%s",
+			len(removed), r.cfg.KeepDays, removed, r.pruneOffsite(removed))
 	}
 
 	if r.s3cfg.Enabled() {
@@ -113,6 +115,46 @@ func (r *Runner) RunOnce(origin, actor string) (string, error) {
 		}
 	}
 	return name, nil
+}
+
+// pruneOffsite removes the bucket's copy of each archive retention has just
+// deleted, and returns a phrase for the end of the prune log line — so the two
+// halves of one decision are reported as one event rather than two lines a
+// reader has to connect.
+//
+// Only scheduled archives ever reach here, because they are all Prune returns.
+// A manual backup's offsite copy is removed by exactly one thing, the
+// dashboard's checkbox, and never by the schedule.
+//
+// Nothing here fails the run. The local archives are already gone and the new
+// one is already written; an outage at the provider must not turn a successful
+// backup into a failed one. What it leaves behind is an orphaned object, which
+// the log names so it can be removed by hand.
+func (r *Runner) pruneOffsite(names []string) string {
+	if !r.s3cfg.Enabled() {
+		return ""
+	}
+	var deleted, failed int
+	for _, name := range names {
+		existed, err := s3.Delete(r.client, r.s3cfg, name)
+		switch {
+		case err != nil:
+			failed++
+			r.logf("WARNING: could not remove the offsite copy of %s; %s remains: %v",
+				name, r.OffsiteKey(name), err)
+		case existed:
+			deleted++
+		}
+		// Absent is neither: an archive that predates the bucket, or one a
+		// lifecycle rule already retired, is exactly the state being aimed at.
+	}
+	switch {
+	case failed > 0:
+		return fmt.Sprintf(", and %d of their offsite copies (%d could not be removed)", deleted, failed)
+	case deleted > 0:
+		return fmt.Sprintf(", and %d of their offsite copies", deleted)
+	}
+	return ", which had no offsite copies"
 }
 
 // OffsiteEnabled reports whether a bucket is configured, so the dashboard can
