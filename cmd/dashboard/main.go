@@ -125,7 +125,7 @@ func main() {
 	if err := runner.Start(); err != nil {
 		log.Printf("WARNING: BACKUP_CRON=%q is not a valid schedule, so no backups will run automatically: %v", cfg.BackupCron, err)
 	} else {
-		log.Printf("backups scheduled: %s (%s), next run %s, keeping %d days (at least %d archives)",
+		log.Printf("backups scheduled: %s (%s), next run %s, keeping scheduled archives %d days (at least %d); manual backups are kept until deleted",
 			cfg.BackupCron, cfg.Location, runner.NextRun().Format(time.RFC3339), cfg.BackupKeepDays, backup.MinKeep)
 	}
 	// Not deferred: this function ends in os.Exit, which skips defers. Shutdown

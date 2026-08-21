@@ -171,10 +171,14 @@ restore one, and delete one.
 
 ## 4. Backups
 
-**Automatic:** every night at 3am, it makes a backup of everything. Backups
-older than 14 days get cleared out — except that the newest 7 are always kept
-whatever their age, so a machine left off for a month doesn't wake up and delete
-its own history.
+**Automatic:** every night at 3am, it makes a backup of everything. Those
+nightly backups get cleared out after 14 days — except that the newest 7 are
+always kept whatever their age, so a machine left off for a month doesn't wake up
+and delete its own history.
+
+Backups **you** made yourself, with the button on the dashboard, are never
+cleared out. They stay until you delete them. The 14 days and the "newest 7" only
+ever apply to the nightly ones.
 
 To change the timing or how long they're kept, add to `.env`:
 
@@ -228,6 +232,17 @@ AWS_SECRET_ACCESS_KEY=your-secret-key
 
 Every backup then gets uploaded after it's made, and the server checks the copy
 that arrived matches the one it sent.
+
+**When a nightly backup is cleared out, its cloud copy goes with it.** The two
+stay in step, so the bucket does not quietly grow forever — and it does mean the
+cloud is not a longer-lasting archive than your disk. Backups you made yourself
+keep their cloud copy until you delete them.
+
+**Deleting a backup from the dashboard** asks first, and if you have cloud
+storage set up the box offers to delete the cloud copy too. It starts unticked,
+because that copy might be the only one left. If it can't be deleted — a wrong
+key, the provider down — the message tells you, and the cloud copy stays where
+it is.
 
 **If the upload fails** — the cloud provider is down, a key is wrong — the
 backup itself still succeeds and stays on disk. It's recorded as a warning in

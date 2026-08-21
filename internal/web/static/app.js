@@ -76,6 +76,9 @@
     var name = document.getElementById('confirm-name');
     var body = document.getElementById('confirm-body');
     var go = document.getElementById('confirm-go');
+    var offsite = document.getElementById('confirm-offsite');
+    var offsiteBox = document.getElementById('confirm-offsite-box');
+    var offsiteKey = document.getElementById('confirm-offsite-key');
     var pending = null;
 
     var buttons = document.querySelectorAll('button[data-confirm]');
@@ -94,6 +97,18 @@
         name.textContent = subject;
         body.textContent = b.getAttribute('data-confirm-body');
         go.textContent = b.getAttribute('data-confirm');
+
+        // Only the delete buttons carry a key, and only when a bucket is
+        // configured. The box is cleared on every open: it asks to destroy the
+        // last remaining copy, which is not a thing to inherit from whatever
+        // was confirmed a moment ago.
+        var key = b.getAttribute('data-confirm-offsite');
+        if (offsite) {
+          offsiteBox.checked = false;
+          offsite.hidden = !key;
+          if (key) offsiteKey.textContent = key;
+        }
+
         pending = form;
         dialog.showModal();
       });
@@ -102,6 +117,12 @@
     // Escape and Cancel both leave returnValue empty, so only "go" acts.
     dialog.addEventListener('close', function () {
       if (dialog.returnValue === 'go' && pending) {
+        // The hidden field exists only on the delete form, and only with a
+        // bucket configured; the server checks that again before acting on it.
+        var field = pending.querySelector('input[name="offsite"]');
+        if (field) {
+          field.value = offsiteBox && offsiteBox.checked && offsite && !offsite.hidden ? 'on' : '';
+        }
         pending.requestSubmit ? pending.requestSubmit() : pending.submit();
       }
       pending = null;

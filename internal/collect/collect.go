@@ -77,7 +77,8 @@ type Policy struct {
 	Cron string
 	// KeepDays is an age, and MinKeep is the floor that applies regardless of
 	// age. Both are shown, because "keep 14 days" alone would suggest a
-	// long-idle container loses everything on its next backup.
+	// long-idle container loses everything on its next backup. Both count
+	// scheduled archives only: manual and uploaded ones are never pruned.
 	KeepDays int
 	MinKeep  int
 	S3       string

@@ -22,7 +22,7 @@
     <div class="kv" style="margin-bottom:8px;">Backup policy</div>
     <p class="kv" style="margin:0;">
       schedule &nbsp; {{.Policy.Cron}}<br>
-      keep &nbsp; {{.Policy.KeepDays}} days, min {{.Policy.MinKeep}} archives<br>
+      keep &nbsp; scheduled: {{.Policy.KeepDays}} days, min {{.Policy.MinKeep}}; manual: kept<br>
       s3 &nbsp; {{if .Policy.S3}}{{.Policy.S3}}{{else}}disabled{{end}}<br>
       archives &nbsp; <span id="stat-backups">{{len .Backups}}</span>
     </p>
@@ -125,7 +125,9 @@
   </form>
   <noscript>
     <p class="muted">Restore and delete need JavaScript, because they ask for
-    confirmation first. Creating and uploading backups work without it.</p>
+    confirmation first — and, where a bucket is configured, because that is
+    where the offsite copy is offered. Creating and uploading backups work
+    without it.</p>
   </noscript>
   {{else}}
     <p class="muted">Actions are disabled because no dashboard password is set.</p>
@@ -148,10 +150,12 @@
             <form method="post" action="/actions/delete">
               <input type="hidden" name="csrf" value="{{$.CSRF}}">
               <input type="hidden" name="name" value="{{.Name}}">
+              {{if $.Offsite}}<input type="hidden" name="offsite" value="">{{end}}
               <button class="btn delete small" type="button" disabled
                       data-confirm="Delete"
                       data-confirm-title="Delete this backup?"
                       data-confirm-body="This cannot be undone."
+                      {{if $.Offsite}}data-confirm-offsite="{{$.OffsiteBase}}/{{.Name}}"{{end}}
                       data-confirm-name="{{.Name}}">✕ Delete</button>
             </form>
             {{end}}
@@ -171,6 +175,10 @@
     <h3 id="confirm-title"></h3>
     <p class="kv" id="confirm-name"></p>
     <p class="muted" id="confirm-body"></p>
+    <label class="offsite" id="confirm-offsite" hidden>
+      <input type="checkbox" id="confirm-offsite-box">
+      <span>Also delete the offsite copy<br><span class="kv" id="confirm-offsite-key"></span></span>
+    </label>
     <span class="inline" style="justify-content:flex-end;">
       <button class="btn neutral" value="cancel" autofocus>Cancel</button>
       <button class="btn delete" value="go" id="confirm-go"></button>

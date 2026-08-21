@@ -245,3 +245,54 @@ func auditLog(t *testing.T, cfg *config.Config) string {
 	}
 	return string(b)
 }
+
+// getIndex renders the dashboard as a logged-in browser would see it.
+func getIndex(t *testing.T, s *Server) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	s.issueSession(rec, true, "")
+	cookie := rec.Result().Cookies()[0]
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("index returned %d, want 200", rec.Code)
+	}
+	return rec.Body.String()
+}
+
+// The choice is offered only where it means something, and the key it names is
+// the one the deletion will use — a confirmation that showed a different path
+// from the one acted on would be worse than showing none.
+func TestTheOffsiteChoiceIsOfferedOnlyWithABucket(t *testing.T) {
+	t.Run("with one", func(t *testing.T) {
+		bucket := newFakeBucket(t)
+		useBucket(t, bucket.URL)
+		cfg := &config.Config{Password: "hunter2"}
+		s := newTestServer(t, cfg)
+		writeArchiveFile(t, cfg.BackupDir, archiveName)
+
+		page := getIndex(t, s)
+		want := "s3://backups/anki/" + archiveName
+		if !strings.Contains(page, `data-confirm-offsite="`+want+`"`) {
+			t.Errorf("the delete button does not name %s", want)
+		}
+		if !strings.Contains(page, `name="offsite"`) {
+			t.Error("the delete form has no field for the choice to travel in")
+		}
+	})
+
+	t.Run("without one", func(t *testing.T) {
+		t.Setenv("S3_BUCKET", "")
+		cfg := &config.Config{Password: "hunter2"}
+		s := newTestServer(t, cfg)
+		writeArchiveFile(t, cfg.BackupDir, archiveName)
+
+		page := getIndex(t, s)
+		if strings.Contains(page, "data-confirm-offsite") || strings.Contains(page, `name="offsite"`) {
+			t.Error("the offsite choice is offered with no bucket configured")
+		}
+	})
+}

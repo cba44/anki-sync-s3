@@ -98,6 +98,13 @@ type pageData struct {
 	PasswordLogin bool
 	OIDC          bool
 	OIDCLabel     string
+
+	// Offsite is whether a bucket is configured, which decides whether the
+	// delete confirmation offers to remove the copy in it. Without one there is
+	// nothing to offer and the checkbox never renders. OffsiteBase names the
+	// bucket, so the confirmation can show exactly which key is at stake.
+	Offsite     bool
+	OffsiteBase string
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
@@ -107,6 +114,8 @@ func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
 	data.PasswordLogin = s.cfg.PasswordLoginEnabled()
 	data.OIDC = s.cfg.OIDCEnable
 	data.OIDCLabel = s.cfg.OIDCButtonLabel
+	data.Offsite = s.runner.OffsiteEnabled()
+	data.OffsiteBase = s.runner.OffsiteBase()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.tmpl.ExecuteTemplate(w, name, data); err != nil {
 		log.Printf("render %s: %v", name, err)

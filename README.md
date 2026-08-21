@@ -141,7 +141,7 @@ Neither carries explanations any more; this section is the reference.
 | `OIDC_BUTTON_LABEL` | text on the sign-in button | `Sign in with SSO` |
 | `BACKUP_DIR` | where archives are written | `/backups` |
 | `BACKUP_CRON` | schedule, cron format (minute hour dom mon dow) | `0 3 * * *` |
-| `BACKUP_KEEP_DAYS` | prune age; the newest 7 are always kept | `14` |
+| `BACKUP_KEEP_DAYS` | prune age for scheduled archives; the newest 7 are always kept | `14` |
 | `BACKUP_LOG` | the log the dashboard displays | `/var/log/anki-backup.log` |
 | `MAX_UPLOAD_MB` | cap on archives uploaded through the dashboard | `100` |
 | `S3_BUCKET` | offsite target; empty keeps backups local-only | — |
@@ -168,9 +168,33 @@ fatal — one would be silently ignored. This works for every variable, includin
 `TZ` takes any tz database name — `Europe/Athens`, `Asia/Kolkata`. It sets the
 container clock, so backups fire at local times and log timestamps read local.
 
-Retention is by age, with a floor: archives older than `BACKUP_KEEP_DAYS` are
-pruned, except that the newest 7 survive whatever their age. Without the floor a
-container left off for a month would delete its whole history on the next backup.
+Retention owns scheduled archives and nothing else. Scheduled archives older
+than `BACKUP_KEEP_DAYS` are pruned, except that the newest 7 survive whatever
+their age — without that floor a container left off for a month would delete its
+whole history on the next backup. Manual backups, uploaded archives and
+pre-restore snapshots are never pruned: each is a deliberate act by a person, and
+removing one is a person's decision too. It also means a burst of manual backups
+cannot fill the floor and let the entire scheduled history age out behind it.
+
+When a bucket is configured, pruning a scheduled archive removes its offsite copy
+in the same step, and the log line reports both halves. **Offsite is therefore no
+longer a longer-lived tier by default** — the bucket follows `BACKUP_KEEP_DAYS`
+for scheduled archives. Manual backups keep their offsite copies until someone
+removes them from the dashboard.
+
+Deleting a backup from the dashboard asks first, and where a bucket is
+configured the confirmation offers to delete the offsite copy too. It is
+unticked by default: that copy may be the last one, so removing it is a second
+decision rather than a consequence of the first. If it cannot be removed — no
+permission, an outage — the message says so and names the key, because the local
+archive is gone by then and nothing in the dashboard will offer to remove the
+remaining copy again.
+
+Uploads need `s3:PutObject`. Deleting an offsite copy, from the dashboard or by
+retention, additionally needs `s3:DeleteObject` and `s3:ListBucket` — the second
+because the delete looks the object up first to report truthfully whether there
+was one. Withhold either and nothing else changes: uploads keep working, and a
+delete reports `AccessDenied` and leaves the object where it is.
 
 S3 works with AWS, MinIO, Backblaze B2, Cloudflare R2 and Wasabi — set
 `S3_ENDPOINT_URL` for anything that is not AWS. **Watch for trailing whitespace
@@ -413,7 +437,7 @@ internal/web/           # pages, login, OIDC, sessions, CSRF, the five actions
 internal/collect/       # what the dashboard reads: users, card counts, storage
 internal/backup/        # tar, prune, restore, pre-restore snapshot, schedule
 internal/archive/       # tar header validation, with its own unit tests
-internal/s3/            # SigV4 signing and the offsite upload
+internal/s3/            # SigV4 signing, the offsite upload and deletion
 internal/config/        # the environment, read once at startup
 tests/                  # rejection suite, S3 signer test, image parity, helpers
 ```

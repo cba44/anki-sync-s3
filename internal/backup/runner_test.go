@@ -216,3 +216,24 @@ func TestPruneWithoutABucketSaysNothingAboutOffsite(t *testing.T) {
 		t.Errorf("the log mentions offsite copies with no bucket configured:\n%s", joined)
 	}
 }
+
+// The dashboard builds a key per row from OffsiteBase, and s3.Delete builds one
+// from the same configuration. If those two ever disagree the confirmation
+// names a path the deletion does not touch, so they are pinned together here.
+func TestOffsiteKeyMatchesWhatIsActuallyDeleted(t *testing.T) {
+	for _, prefix := range []string{"anki", ""} {
+		t.Setenv("S3_BUCKET", "backups")
+		t.Setenv("S3_PREFIX", prefix)
+		t.Setenv("AWS_ACCESS_KEY_ID", "AKIA")
+		t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+		r, _, _ := newRunner(t, 14)
+
+		// FromEnv defaults an empty prefix to "anki", so this reaches the
+		// no-prefix branch only by clearing it afterwards.
+		r.s3cfg.Prefix = prefix
+		want := "s3://backups/" + r.s3cfg.Key("a.tar.gz")
+		if got := r.OffsiteKey("a.tar.gz"); got != want {
+			t.Errorf("prefix %q: OffsiteKey = %q, want %q", prefix, got, want)
+		}
+	}
+}
