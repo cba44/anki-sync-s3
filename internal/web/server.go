@@ -83,6 +83,7 @@ func New(cfg *config.Config, col *collect.Collector, runner *backup.Runner) (*Se
 	s.mux.HandleFunc("/actions/backup", s.requireAuth(s.handleBackup))
 	s.mux.HandleFunc("/actions/restore", s.requireAuth(s.handleRestore))
 	s.mux.HandleFunc("/actions/delete", s.requireAuth(s.handleDelete))
+	s.mux.HandleFunc("/actions/offsite", s.requireAuth(s.handleOffsite))
 	s.mux.HandleFunc("/actions/upload", s.requireAuth(s.handleUpload))
 
 	return s, nil

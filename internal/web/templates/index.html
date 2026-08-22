@@ -98,14 +98,35 @@
     <li>
       {{if .Upload}}
         <span class="kv">{{.Archive}}</span> was never copied offsite, so this
-        machine holds the only copy. Nothing retries it; deleting the archive
-        clears this.
+        machine holds the only copy. Nothing retries it.
       {{else}}
         <span class="kv">{{$.OffsiteBase}}/{{.Archive}}</span> is still in the
-        bucket after the local archive went. Nothing lists it and nothing will
-        offer to remove it again.
+        bucket after the local archive went. Nothing lists it, and this is the
+        only thing left that will offer to remove it.
       {{end}}
       <span class="muted">{{.Since}} &nbsp;·&nbsp; {{.Err}}</span>
+      {{if $.Data.ActionsEnabled}}
+      <span class="inline offsite-actions">
+        <form method="post" action="/actions/offsite">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="name" value="{{.Archive}}">
+          <input type="hidden" name="op" value="remove">
+          <button class="btn delete small" type="button" disabled
+                  data-confirm="{{if .Upload}}Delete{{else}}Remove{{end}}"
+                  data-confirm-title="{{if .Upload}}Delete this backup?{{else}}Remove the offsite copy?{{end}}"
+                  data-confirm-body="{{if .Upload}}This machine holds the only copy of it, so nothing will be left. This cannot be undone.{{else}}The local archive is already gone. This asks the bucket again to remove what it still holds.{{end}}"
+                  data-confirm-name="{{if .Upload}}{{.Archive}}{{else}}{{$.OffsiteBase}}/{{.Archive}}{{end}}">✕
+            {{if .Upload}}Delete the archive{{else}}Remove the offsite copy{{end}}</button>
+        </form>
+        <form method="post" action="/actions/offsite">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="name" value="{{.Archive}}">
+          <input type="hidden" name="op" value="dismiss">
+          <button class="btn small" type="submit"
+                  title="Stop showing this. Nothing is deleted, here or in the bucket.">Dismiss</button>
+        </form>
+      </span>
+      {{end}}
     </li>
     {{end}}
   </ul>

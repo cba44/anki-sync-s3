@@ -135,6 +135,7 @@ select, input[type="search"], input[type="password"], input[type="file"] {
 .offsite-problems ul { margin: 8px 0 0; padding-left: 18px; }
 .offsite-problems li { margin: 6px 0; }
 .offsite-problems .muted { display: block; font-size: 13px; }
+.offsite-problems .offsite-actions { margin-top: 6px; }
 
 .tag {
   font-family: var(--mono); font-size: 10.5px; padding: 2px 7px; border-radius: 999px;

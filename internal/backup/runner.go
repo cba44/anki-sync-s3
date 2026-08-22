@@ -204,14 +204,26 @@ func (r *Runner) OffsiteKey(name string) string {
 // running backup is writing, and waiting out a half-hour upload to remove an
 // unrelated key would hang the request for no gain.
 func (r *Runner) DeleteOffsite(name string) (bool, error) {
+	// Asked before the call, because the call itself clears it on success.
+	neverUploaded := r.OffsiteNeverUploaded(name)
+
 	existed, err := s3.Delete(r.client, r.s3cfg, name)
-	if err != nil {
+	switch {
+	case err == nil:
+		r.offsite.clear(name)
+	case neverUploaded:
+		// The provider is unreachable — but it was unreachable when this
+		// archive's upload failed too, so there is nothing of it in the bucket
+		// to be orphaned. Recording a delete problem here would put a warning
+		// on the dashboard about an object that does not exist, and one that
+		// nothing could ever clear: the local archive is gone, so no later run
+		// will revisit the key. What was outstanding goes instead.
+		r.offsite.clear(name)
+	default:
 		// Same orphan the prune can leave, arrived at from the dashboard
 		// instead: the caller has already removed the local file, so this is
 		// now the only copy and nothing else will mention it.
 		r.offsite.record(OffsiteDelete, name, err)
-	} else {
-		r.offsite.clear(name)
 	}
 	return existed, err
 }

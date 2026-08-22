@@ -64,6 +64,15 @@ func (s *offsiteState) clear(archive string) {
 	delete(s.problems, archive)
 }
 
+// kind reports what is outstanding for an archive, or "" if nothing is. It
+// exists so a delete can tell the difference between an archive the bucket
+// holds and one it was never given.
+func (s *offsiteState) kind(archive string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.problems[archive].Kind
+}
+
 func (s *offsiteState) list() []OffsiteProblem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -95,6 +104,21 @@ func (r *Runner) OffsiteProblems() []OffsiteProblem { return r.offsite.list() }
 // It does not touch the bucket. Removing the object is DeleteOffsite's job, and
 // the dashboard asks about that separately.
 func (r *Runner) ForgetOffsite(name string) { r.offsite.clear(name) }
+
+// OffsiteNeverUploaded reports that the bucket was never given this archive:
+// its upload failed and nothing retries one. The dashboard asks before it
+// deletes, because "the offsite copy is still there" and "there was never an
+// offsite copy" are different things to tell a user, and only one of them is
+// worth leaving a warning up for.
+func (r *Runner) OffsiteNeverUploaded(name string) bool {
+	return r.OffsiteKind(name) == OffsiteUpload
+}
+
+// OffsiteKind is what is outstanding for an archive — OffsiteUpload,
+// OffsiteDelete, or "" for nothing. The dashboard's warning panel acts on it:
+// the file to remove is the local archive in one case and the bucket's object
+// in the other, and a row that is no longer outstanding must act on neither.
+func (r *Runner) OffsiteKind(name string) string { return r.offsite.kind(name) }
 
 // Upload reports which of the two this is, so a template can ask without
 // repeating the constant as a string literal in HTML — where a typo would

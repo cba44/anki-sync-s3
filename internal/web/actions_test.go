@@ -354,6 +354,39 @@ func TestDeletingTheArchiveClearsItsOffsiteWarning(t *testing.T) {
 	}
 }
 
+// The same, with the offsite box ticked while the provider is still down — the
+// shape of a real outage, where the upload failed a moment ago and the delete
+// cannot reach anything either. The bucket was never given a copy, so a delete
+// that fails strands nothing, and turning the warning into a permanent one
+// about an object that does not exist is the worst of the outcomes: the local
+// archive is gone, so nothing would ever clear it.
+func TestDeletingAnArchiveTheBucketNeverGotClearsItsWarning(t *testing.T) {
+	bucket := newFakeBucket(t)
+	useBucket(t, bucket.URL)
+	bucket.Close()
+	cfg := &config.Config{Password: "hunter2"}
+	s := newTestServer(t, cfg)
+
+	name, err := s.runner.RunOnce("manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(getIndex(t, s), "only copy") {
+		t.Fatal("no warning to clear")
+	}
+
+	rec := postDelete(t, s, name, true)
+
+	mustBeGone(t, cfg.BackupDir, name)
+	if got := flashOf(t, rec); got.Kind != "ok" || !strings.Contains(got.Text, "never made") {
+		t.Errorf("message = %+v, want it to say there was no offsite copy to remove", got)
+	}
+	body := getIndex(t, s)
+	if strings.Contains(body, "not in the state it should be") {
+		t.Errorf("a failed delete of an archive that was never uploaded left a warning:\n%s", body)
+	}
+}
+
 // The bucket being in the state it should be is not news. A dashboard that
 // reported it every time would teach people to read past the one time it isn't.
 func TestAWorkingBucketAddsNothingToTheOverview(t *testing.T) {
@@ -367,5 +400,189 @@ func TestAWorkingBucketAddsNothingToTheOverview(t *testing.T) {
 	}
 	if body := getIndex(t, s); strings.Contains(body, "not in the state it should be") {
 		t.Errorf("a clean run raised a warning:\n%s", body)
+	}
+}
+
+// postOffsite acts on one line of the warning panel the way its two buttons do.
+func postOffsite(t *testing.T, s *Server, name, op string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	s.issueSession(rec, true, "")
+	cookie := rec.Result().Cookies()[0]
+
+	form := url.Values{"csrf": {s.csrfTokenFor(cookie.Value)}, "name": {name}, "op": {op}}
+	req := httptest.NewRequest(http.MethodPost, "/actions/offsite", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("offsite action returned %d, want 303: %s", rec.Code, rec.Body)
+	}
+	return rec
+}
+
+// runWithFailedUpload leaves the dashboard in the state a real outage does: an
+// archive on disk, no copy in the bucket, and a line saying so.
+func runWithFailedUpload(t *testing.T, s *Server) string {
+	t.Helper()
+	name, err := s.runner.RunOnce("manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(getIndex(t, s), "only copy") {
+		t.Fatal("the upload did not fail, so there is no warning to act on")
+	}
+	return name
+}
+
+// Some of these lines cannot be settled from the dashboard at all — an object
+// removed by hand, a bucket that has since been retired. Dismiss is for those:
+// it is about the warning and nothing else, and the archive it names stays
+// exactly where it is.
+func TestDismissingAnOffsiteWarningDeletesNothing(t *testing.T) {
+	bucket := newFakeBucket(t)
+	useBucket(t, bucket.URL)
+	bucket.Close()
+	cfg := &config.Config{Password: "hunter2"}
+	s := newTestServer(t, cfg)
+	name := runWithFailedUpload(t, s)
+
+	rec := postOffsite(t, s, name, "dismiss")
+
+	if got := flashOf(t, rec); got.Kind != "ok" || !strings.Contains(got.Text, "Nothing was deleted") {
+		t.Errorf("message = %+v, want it to say the archive was left alone", got)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.BackupDir, name)); err != nil {
+		t.Errorf("dismissing the warning took the archive with it: %v", err)
+	}
+	if body := getIndex(t, s); strings.Contains(body, "not in the state it should be") {
+		t.Errorf("the warning survived being dismissed:\n%s", body)
+	}
+	if log := auditLog(t, cfg); !strings.Contains(log, "offsite warning dismissed for "+name) {
+		t.Errorf("the audit log does not record the dismissal:\n%s", log)
+	}
+}
+
+// The other button on an upload line: the archive is local-only, so deleting it
+// is the whole of the problem going away. The bucket holds nothing of it and is
+// not asked about it.
+func TestDeletingTheArchiveFromItsOffsiteWarning(t *testing.T) {
+	bucket := newFakeBucket(t)
+	useBucket(t, bucket.URL)
+	bucket.Close()
+	cfg := &config.Config{Password: "hunter2"}
+	s := newTestServer(t, cfg)
+	name := runWithFailedUpload(t, s)
+
+	rec := postOffsite(t, s, name, "remove")
+
+	mustBeGone(t, cfg.BackupDir, name)
+	if got := flashOf(t, rec); got.Kind != "ok" || !strings.Contains(got.Text, "never copied offsite") {
+		t.Errorf("message = %+v, want the local deletion reported", got)
+	}
+	if body := getIndex(t, s); strings.Contains(body, "not in the state it should be") {
+		t.Errorf("the warning outlived the archive it was about:\n%s", body)
+	}
+}
+
+// An orphan is the case nothing else can reach: the local archive is gone, so
+// no later run revisits the key and the backup list has no row to act from.
+// The warning line is the retry, and a bucket that has come back settles it.
+func TestRetryingTheOffsiteDeleteFromItsWarning(t *testing.T) {
+	// The first pair is the delete that failed; the second is the retry.
+	bucket := newFakeBucket(t, http.StatusOK, http.StatusForbidden, http.StatusOK, http.StatusNoContent)
+	useBucket(t, bucket.URL)
+	cfg := &config.Config{Password: "hunter2"}
+	s := newTestServer(t, cfg)
+	writeArchiveFile(t, cfg.BackupDir, archiveName)
+	postDelete(t, s, archiveName, true)
+	if !strings.Contains(getIndex(t, s), "is still in the") {
+		t.Fatal("no orphan to retry")
+	}
+
+	rec := postOffsite(t, s, archiveName, "remove")
+
+	if got := flashOf(t, rec); got.Kind != "ok" || !strings.Contains(got.Text, "Removed s3://backups/anki/"+archiveName) {
+		t.Errorf("message = %+v, want the object reported gone", got)
+	}
+	if body := getIndex(t, s); strings.Contains(body, "not in the state it should be") {
+		t.Errorf("the warning survived the object it was about:\n%s", body)
+	}
+}
+
+// A retry that fails again says so and keeps the line: the object is still
+// there, and this is still the only thing that will offer to remove it.
+func TestAFailedRetryKeepsTheOffsiteWarning(t *testing.T) {
+	bucket := newFakeBucket(t, http.StatusOK, http.StatusForbidden, http.StatusOK, http.StatusForbidden)
+	useBucket(t, bucket.URL)
+	cfg := &config.Config{Password: "hunter2"}
+	s := newTestServer(t, cfg)
+	writeArchiveFile(t, cfg.BackupDir, archiveName)
+	postDelete(t, s, archiveName, true)
+
+	rec := postOffsite(t, s, archiveName, "remove")
+
+	if got := flashOf(t, rec); got.Kind != "error" || !strings.Contains(got.Text, "is still there") {
+		t.Errorf("message = %+v, want the failure reported", got)
+	}
+	if body := getIndex(t, s); !strings.Contains(body, "s3://backups/anki/"+archiveName) {
+		t.Errorf("the orphan stopped being reported after a failed retry:\n%s", body)
+	}
+}
+
+// The panel is a snapshot, and these lines are cleared by other things: a
+// backup deleted in another tab, a retry that has already worked. A form
+// describing a state that has passed must not delete an archive on the strength
+// of a kind that no longer applies.
+func TestAnOffsiteActionOnAClearedWarningDoesNothing(t *testing.T) {
+	bucket := newFakeBucket(t)
+	useBucket(t, bucket.URL)
+	bucket.Close()
+	cfg := &config.Config{Password: "hunter2"}
+	s := newTestServer(t, cfg)
+	name := runWithFailedUpload(t, s)
+	postOffsite(t, s, name, "dismiss")
+
+	rec := postOffsite(t, s, name, "remove")
+
+	if got := flashOf(t, rec); got.Kind != "error" || !strings.Contains(got.Text, "Nothing is outstanding") {
+		t.Errorf("message = %+v, want it to refuse a line that has been settled", got)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.BackupDir, name)); err != nil {
+		t.Errorf("a stale warning deleted the archive: %v", err)
+	}
+}
+
+// The buttons are what make the panel more than a notice, but they act on
+// backups, so they are held to the same gate as every other action: with no
+// password set the panel still explains, and offers nothing to press.
+func TestTheWarningOffersItsActionsOnlyWhenActionsAreEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cfg     *config.Config
+		offered bool
+	}{
+		{"with a password", &config.Config{Password: "hunter2"}, true},
+		{"without one", &config.Config{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bucket := newFakeBucket(t)
+			useBucket(t, bucket.URL)
+			bucket.Close()
+			s := newTestServer(t, tc.cfg)
+			if _, err := s.runner.RunOnce("manual", ""); err != nil {
+				t.Fatal(err)
+			}
+
+			body := getIndex(t, s)
+			if !strings.Contains(body, "only copy") {
+				t.Fatalf("the warning itself is missing:\n%s", body)
+			}
+			if got := strings.Contains(body, `action="/actions/offsite"`); got != tc.offered {
+				t.Errorf("the panel offers its actions = %v, want %v", got, tc.offered)
+			}
+		})
 	}
 }

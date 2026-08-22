@@ -131,6 +131,22 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	s.done(w, r, "ok", "Restored %s (snapshot %s). Restart the container to load it.", name, snapshot)
 }
 
+// removeArchive deletes the local file and reports whether the caller may carry
+// on; when it cannot, it has already answered the request. Shared by the two
+// places that delete an archive — the backup list and the warning panel — so
+// that a missing file reads the same in both.
+func (s *Server) removeArchive(w http.ResponseWriter, r *http.Request, name string) bool {
+	if err := os.Remove(filepath.Join(s.cfg.BackupDir, name)); err != nil {
+		if os.IsNotExist(err) {
+			s.done(w, r, "error", "No such backup: %s", name)
+			return false
+		}
+		s.done(w, r, "error", "Delete failed: %v", err)
+		return false
+	}
+	return true
+}
+
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.beginAction(w, r) {
 		return
@@ -149,25 +165,26 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	// looking at, so if only one of the two can go, it should be that one —
 	// and a failure here leaves the bucket untouched rather than stranding the
 	// remote half of a deletion that did not happen.
-	if err := os.Remove(filepath.Join(s.cfg.BackupDir, name)); err != nil {
-		if os.IsNotExist(err) {
-			s.done(w, r, "error", "No such backup: %s", name)
-			return
-		}
-		s.done(w, r, "error", "Delete failed: %v", err)
+	if !s.removeArchive(w, r, name) {
 		return
 	}
-	// Whatever the bucket owed for this archive, it no longer owes: an upload
-	// that never happened stops mattering once the file it would have copied is
-	// gone. Cleared before the delete below, which records a fresh problem of
-	// its own if the bucket refuses.
-	s.runner.ForgetOffsite(name)
-
 	if !offsite {
+		// Whatever the bucket owed for this archive, it no longer owes: an
+		// upload that never happened stops mattering once the file it would
+		// have copied is gone.
+		s.runner.ForgetOffsite(name)
 		s.audit(r, "delete %s", name)
 		s.done(w, r, "ok", "Deleted %s.", name)
 		return
 	}
+
+	// Nothing is forgotten before the delete on this path: DeleteOffsite reads
+	// what is outstanding to tell an archive the bucket holds from one it was
+	// never given, and clears it itself.
+	//
+	// Asked here as well, because the two cases are different sentences and
+	// only the answer from before the call is the true one.
+	neverUploaded := s.runner.OffsiteNeverUploaded(name)
 
 	// Audited before the result is known: the local file is already gone, so
 	// this line has to be written whatever the bucket says next.
@@ -175,6 +192,13 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	existed, err := s.runner.DeleteOffsite(name)
 	key := s.runner.OffsiteKey(name)
 	switch {
+	case err != nil && neverUploaded:
+		// The upload of this archive had already failed, so the bucket was
+		// never given a copy to strand. The provider being unreachable again
+		// now changes nothing, and saying "%s is still there" would name an
+		// object that does not exist.
+		s.audit(r, "offsite delete %s: upload had failed, nothing to remove (%v)", key, err)
+		s.done(w, r, "ok", "Deleted %s. Its offsite copy was never made, so there was nothing to remove.", name)
 	case err != nil:
 		// The archive is gone locally and the offsite copy is not, which is a
 		// state the user has to know about: it is now the only copy, and no
@@ -187,6 +211,79 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.audit(r, "offsite delete %s", key)
 		s.done(w, r, "ok", "Deleted %s, and its offsite copy.", name)
+	}
+}
+
+// handleOffsite acts on one line of the bucket warning. Two things can be asked
+// of a line: settle what it is about, or stop showing it.
+//
+// Both exist because nothing else can clear these. An upload is never retried
+// and no later run revisits the key of an archive that is gone, so a warning
+// with no action on it is a permanent one — and a dashboard carrying a warning
+// nobody can act on is one people learn to read past.
+//
+// Which file "remove" means depends on the line, and the two are opposites: for
+// an archive that never reached the bucket it is the local copy, and for a copy
+// that outlived its archive it is the object in the bucket. The kind is read
+// here rather than taken from the form, because a stale page must not turn a
+// request to tidy a bucket into deleting the last local backup.
+func (s *Server) handleOffsite(w http.ResponseWriter, r *http.Request) {
+	if !s.beginAction(w, r) {
+		return
+	}
+	name := r.PostFormValue("name")
+	if !safeName(name) {
+		s.done(w, r, "error", "Invalid backup selected.")
+		return
+	}
+	kind := s.runner.OffsiteKind(name)
+	if kind == "" {
+		// Someone else acted, or this page has been open a while. Nothing to
+		// do, and saying so beats deleting something on the strength of a form
+		// that describes a state that has passed.
+		s.done(w, r, "error", "Nothing is outstanding for %s any more.", name)
+		return
+	}
+
+	if r.PostFormValue("op") == "dismiss" {
+		// Dismiss changes nothing but the dashboard: the file is wherever it
+		// was. It is for the line that has been read and dealt with by hand,
+		// which is the only way some of them can be dealt with at all.
+		s.audit(r, "offsite warning dismissed for %s", name)
+		s.runner.ForgetOffsite(name)
+		s.done(w, r, "ok", "Dismissed the offsite warning for %s. Nothing was deleted.", name)
+		return
+	}
+
+	if kind == backup.OffsiteUpload {
+		// The archive is local-only, so deleting it is the whole of the
+		// problem going away. The bucket is not contacted: there is nothing of
+		// this archive in it.
+		if !s.removeArchive(w, r, name) {
+			return
+		}
+		s.runner.ForgetOffsite(name)
+		s.audit(r, "delete %s", name)
+		s.done(w, r, "ok", "Deleted %s. It was never copied offsite, so nothing is left of it.", name)
+		return
+	}
+
+	// The orphan: the local archive went and its copy did not. This is the
+	// retry, and it is the only way back to a tidy bucket from the dashboard —
+	// DeleteOffsite clears the line itself when the object finally goes, and
+	// records the fresh reason when it does not.
+	key := s.runner.OffsiteKey(name)
+	existed, err := s.runner.DeleteOffsite(name)
+	switch {
+	case err != nil:
+		s.audit(r, "offsite delete FAILED %s: %v", key, err)
+		s.done(w, r, "error", "%s is still there: %v", key, err)
+	case !existed:
+		s.audit(r, "offsite delete %s: nothing there", key)
+		s.done(w, r, "ok", "There was nothing at %s. The warning is cleared.", key)
+	default:
+		s.audit(r, "offsite delete %s", key)
+		s.done(w, r, "ok", "Removed %s.", key)
 	}
 }
 
