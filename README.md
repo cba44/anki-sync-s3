@@ -43,8 +43,8 @@ two binaries it contains.
 | Tag | Moves? |
 |---|---|
 | `:latest` / `:latest-distroless` | yes, with every publish |
-| `:26.09` / `:26.09-distroless` | yes — the sync server version, republished as this repo changes |
-| `:26.09-<short-sha>` / `…-distroless` | **never** — pin this one, and roll back to it |
+| `:26.09.2` / `:26.09.2-distroless` | yes — the sync server version, republished as this repo changes |
+| `:26.09.2-<short-sha>` / `…-distroless` | **never** — pin this one, and roll back to it |
 
 The version in those tags is resolved from the registry during the build, the
 same value passed to `ANKI_SERVER_VERSION` and shown on the System page, so the
@@ -151,7 +151,7 @@ Neither carries explanations any more; this section is the reference.
 | `AWS_ACCESS_KEY_ID` | S3 credential | — |
 | `AWS_SECRET_ACCESS_KEY` | S3 credential | — |
 | `AWS_SESSION_TOKEN` | only for temporary credentials | — |
-| `ANKI_SERVER_VERSION` | version the dashboard reports; set by the image | `26.09` |
+| `ANKI_SERVER_VERSION` | version the dashboard reports; set by the image | `26.09.2` |
 
 Add users as `SYNC_USER2`, `SYNC_USER3` and so on. Both the sync server and the
 dashboard stop at the first number that is not set, so leave no gaps — and do
@@ -419,7 +419,7 @@ guessing:
 
 ```bash
 docker build \
-  --build-arg ANKI_SERVER_VERSION=26.09 \
+  --build-arg ANKI_SERVER_VERSION=26.09.2 \
   --build-arg BASE_DIGEST=sha256:… \
   -t anki-sync-s3:latest .
 ```
